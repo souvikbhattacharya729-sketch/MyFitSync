@@ -29,6 +29,8 @@ export const Settings = () => {
   const [sex, setSex] = useState('');
   const [activityLevel, setActivityLevel] = useState('');
   const [goal, setGoal] = useState('');
+  const [trainingExperience, setTrainingExperience] = useState('');
+  const [injuryHistory, setInjuryHistory] = useState('');
   const [hideCalorieTargets, setHideCalorieTargets] = useState(false);
   const [unit, setUnit] = useState('kg');
   const [targetCalories, setTargetCalories] = useState('');
@@ -50,6 +52,8 @@ export const Settings = () => {
       setSex(user.sex || '');
       setActivityLevel(user.activity_level || '');
       setGoal(user.goal || '');
+      setTrainingExperience(user.training_experience || '');
+      setInjuryHistory(user.injury_history || '');
       setHideCalorieTargets(!!user.hide_calorie_targets);
       setTargetCalories(user.target_calories ? user.target_calories.toString() : '');
       setTargetProtein(user.target_protein_g != null ? user.target_protein_g.toString() : '');
@@ -94,6 +98,8 @@ export const Settings = () => {
         sex: sex || null,
         activity_level: activityLevel || null,
         goal: goal || null,
+        training_experience: trainingExperience.trim() || null,
+        injury_history: injuryHistory.trim() || null,
         hide_calorie_targets: hideCalorieTargets,
         target_calories: targetCalories ? parseInt(targetCalories, 10) : undefined,
         target_protein_g: targetProtein !== '' ? parseFloat(targetProtein) : undefined,
@@ -289,8 +295,8 @@ export const Settings = () => {
               <input
                 type="number"
                 step="0.5"
-                min="100"
-                max="250"
+                min="50"
+                max="260"
                 placeholder="e.g. 178"
                 value={heightCm}
                 onChange={(e) => setHeightCm(e.target.value)}
@@ -304,7 +310,7 @@ export const Settings = () => {
               </label>
               <input
                 type="number"
-                min="13"
+                min="10"
                 max="100"
                 placeholder="e.g. 26"
                 value={age}
@@ -375,6 +381,34 @@ export const Settings = () => {
                   <option key={tz} value={tz}>{tz}</option>
                 ))}
               </select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-sage-forest mb-1.5">
+                Training Experience
+              </label>
+              <input
+                type="text"
+                maxLength={500}
+                placeholder="e.g. Beginner, 2 years lifting 4x/week"
+                value={trainingExperience}
+                onChange={(e) => setTrainingExperience(e.target.value)}
+                className="w-full rounded-xl border border-sage-border bg-white px-3.5 py-2.5 text-sm text-sage-forest focus:border-sage-action focus:outline-none focus:ring-1 focus:ring-sage-action shadow-sm font-medium"
+              />
+            </div>
+
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-bold text-sage-forest mb-1.5">
+                Injuries or Limitations
+              </label>
+              <input
+                type="text"
+                maxLength={1000}
+                placeholder="e.g. Mild left knee pain, lower back tightness (leave blank if none)"
+                value={injuryHistory}
+                onChange={(e) => setInjuryHistory(e.target.value)}
+                className="w-full rounded-xl border border-sage-border bg-white px-3.5 py-2.5 text-sm text-sage-forest focus:border-sage-action focus:outline-none focus:ring-1 focus:ring-sage-action shadow-sm font-medium"
+              />
             </div>
           </div>
         </Card3D>

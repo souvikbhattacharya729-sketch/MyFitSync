@@ -10,6 +10,7 @@ from app.schemas.workout import WorkoutOut
 class ChatRequest(BaseModel):
     message: str = Field(..., min_length=1, max_length=2000)
     timezone: str | None = None
+    conversation_id: str | None = None
 
 
 class ClarificationItem(BaseModel):
@@ -30,3 +31,4 @@ class ChatResponse(BaseModel):
     clarifications: List[ClarificationItem] = Field(default_factory=list)
     warnings: List[str] = Field(default_factory=list)
     metrics: Dict[str, Any] = Field(default_factory=dict)
+    conversation_id: str | None = None

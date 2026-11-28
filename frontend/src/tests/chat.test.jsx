@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import React from 'react';
 import { BrowserRouter } from 'react-router-dom';
 import { ChatPage } from '../pages/ChatPage';
@@ -10,7 +10,9 @@ import { api } from '../services/api';
 
 describe('Chat Components & Page', () => {
   beforeEach(() => {
-    vi.clearAllMocks();
+    vi.restoreAllMocks();
+    window.localStorage.clear();
+    window.sessionStorage.clear();
   });
 
   describe('ChatMessage Component', () => {
@@ -76,18 +78,8 @@ describe('Chat Components & Page', () => {
     });
   });
 
-  describe('ChatPage Component', () => {
-    it('renders chat input and sends natural language query', async () => {
-      vi.spyOn(api, 'sendChatMessage').mockResolvedValueOnce({
-        reply: 'Logged 1 workout set and 1 meal.',
-        saved: {
-          workouts: [
-            { exercise: 'squat', sets: 3, reps: 5, weight_kg: 120, rpe: 8 },
-          ],
-        },
-        clarification_prompts: [],
-      });
-
+  describe('ChatPage Conversations & Mobile UI', () => {
+    const renderChatPage = () =>
       render(
         <BrowserRouter>
           <FitnessProvider>
@@ -96,15 +88,159 @@ describe('Chat Components & Page', () => {
         </BrowserRouter>
       );
 
-      const input = screen.getByPlaceholderText(/Type your workout/i);
+    it('creates a conversation on first send and displays coach reply', async () => {
+      vi.spyOn(api, 'listCoachConversations').mockResolvedValueOnce([]);
+      vi.spyOn(api, 'createCoachConversation').mockResolvedValueOnce({
+        id: 'conv-1',
+        title: 'New chat',
+        message_count: 0,
+        preview: '',
+      });
+      vi.spyOn(api, 'sendCoachMessage').mockResolvedValueOnce({
+        conversation: {
+          id: 'conv-1',
+          title: 'How much protein do I need?',
+          message_count: 2,
+          preview: 'Aim for ~140g protein daily.',
+        },
+        user_message: { id: 'u1', role: 'user', content: 'How much protein do I need?' },
+        assistant_message: {
+          id: 'a1',
+          role: 'assistant',
+          content: 'Aim for ~140g protein daily as an estimate.',
+        },
+        profile_updated: {},
+      });
+
+      renderChatPage();
+
+      await waitFor(() => {
+        expect(screen.getByPlaceholderText(/Ask your coach or type your workout/i)).toBeInTheDocument();
+      });
+
+      const input = screen.getByPlaceholderText(/Ask your coach or type your workout/i);
       const sendBtn = screen.getByLabelText('Send Message');
 
-      fireEvent.change(input, { target: { value: 'Squat 120kg 5 reps 3 sets' } });
+      fireEvent.change(input, { target: { value: 'How much protein do I need?' } });
       fireEvent.click(sendBtn);
 
       await waitFor(() => {
-        expect(screen.getByText('Logged 1 workout set and 1 meal.')).toBeInTheDocument();
-        expect(screen.getByText('squat')).toBeInTheDocument();
+        expect(screen.getByText('Aim for ~140g protein daily as an estimate.')).toBeInTheDocument();
+      });
+      expect(api.createCoachConversation).toHaveBeenCalledTimes(1);
+      expect(api.sendCoachMessage).toHaveBeenCalledWith('conv-1', 'How much protein do I need?', undefined);
+    });
+
+    it('opens mobile drawer and closes on tap outside', async () => {
+      vi.spyOn(api, 'listCoachConversations').mockResolvedValueOnce([]);
+      renderChatPage();
+
+      await waitFor(() => {
+        expect(screen.getByLabelText('Open conversations')).toBeInTheDocument();
+      });
+
+      fireEvent.click(screen.getByLabelText('Open conversations'));
+      const dialog = screen.getByRole('dialog', { name: /Conversations drawer/i });
+      expect(dialog).toBeInTheDocument();
+
+      fireEvent.click(screen.getByTestId('drawer-backdrop'));
+      expect(screen.queryByRole('dialog', { name: /Conversations drawer/i })).not.toBeInTheDocument();
+    });
+
+    it('creates a new chat via New chat button and updates list', async () => {
+      vi.spyOn(api, 'listCoachConversations').mockResolvedValueOnce([
+        { id: 'conv-old', title: 'Old Workout Chat', message_count: 2, preview: 'Squats' },
+      ]);
+      vi.spyOn(api, 'getCoachConversation').mockResolvedValueOnce({
+        id: 'conv-old',
+        title: 'Old Workout Chat',
+        messages: [{ id: 'm1', role: 'assistant', content: 'Previous squats summary.' }],
+      });
+      vi.spyOn(api, 'createCoachConversation').mockResolvedValueOnce({
+        id: 'conv-new',
+        title: 'New chat',
+        message_count: 0,
+        preview: '',
+      });
+
+      renderChatPage();
+
+      await waitFor(() => {
+        expect(screen.getByText('Previous squats summary.')).toBeInTheDocument();
+      });
+
+      const desktopSidebar = screen.getByLabelText('Desktop Conversations Sidebar');
+      fireEvent.click(within(desktopSidebar).getByRole('button', { name: /New chat/i }));
+
+      await waitFor(() => {
+        expect(api.createCoachConversation).toHaveBeenCalledTimes(1);
+        expect(within(desktopSidebar).getByText('New chat')).toBeInTheDocument();
+      });
+    });
+
+    it('renames a conversation and updates the list', async () => {
+      vi.spyOn(api, 'listCoachConversations').mockResolvedValueOnce([
+        { id: 'conv-1', title: 'Leg Day', message_count: 2, preview: 'Squats 3x8' },
+      ]);
+      vi.spyOn(api, 'getCoachConversation').mockResolvedValueOnce({
+        id: 'conv-1',
+        title: 'Leg Day',
+        messages: [],
+      });
+      vi.spyOn(api, 'renameCoachConversation').mockResolvedValueOnce({
+        id: 'conv-1',
+        title: 'Knee-Safe Leg Plan',
+        message_count: 2,
+        preview: 'Squats 3x8',
+      });
+
+      renderChatPage();
+
+      const desktopSidebar = await screen.findByLabelText('Desktop Conversations Sidebar');
+      await waitFor(() => {
+        expect(within(desktopSidebar).getByText('Leg Day')).toBeInTheDocument();
+      });
+
+      fireEvent.click(within(desktopSidebar).getByLabelText('Rename Leg Day'));
+      const editInput = within(desktopSidebar).getByLabelText('Edit conversation title');
+      fireEvent.change(editInput, { target: { value: 'Knee-Safe Leg Plan' } });
+      fireEvent.click(within(desktopSidebar).getByLabelText('Save title'));
+
+      await waitFor(() => {
+        expect(api.renameCoachConversation).toHaveBeenCalledWith('conv-1', 'Knee-Safe Leg Plan');
+        expect(within(desktopSidebar).getByText('Knee-Safe Leg Plan')).toBeInTheDocument();
+      });
+    });
+
+    it('requires confirmation before deleting a conversation', async () => {
+      vi.spyOn(api, 'listCoachConversations').mockResolvedValueOnce([
+        { id: 'conv-1', title: 'Delete Target', message_count: 2, preview: 'Test' },
+      ]);
+      vi.spyOn(api, 'getCoachConversation').mockResolvedValueOnce({
+        id: 'conv-1',
+        title: 'Delete Target',
+        messages: [],
+      });
+      vi.spyOn(api, 'deleteCoachConversation').mockResolvedValueOnce({ status: 'deleted', id: 'conv-1' });
+
+      renderChatPage();
+
+      const desktopSidebar = await screen.findByLabelText('Desktop Conversations Sidebar');
+      await waitFor(() => {
+        expect(within(desktopSidebar).getByText('Delete Target')).toBeInTheDocument();
+      });
+
+      // Click delete once -> shows confirmation prompt, does not delete yet
+      fireEvent.click(within(desktopSidebar).getByLabelText('Delete Delete Target'));
+      expect(within(desktopSidebar).getByText('Delete this chat?')).toBeInTheDocument();
+      expect(api.deleteCoachConversation).not.toHaveBeenCalled();
+
+      // Confirm deletion
+      fireEvent.click(within(desktopSidebar).getByRole('button', { name: 'Confirm' }));
+
+      await waitFor(() => {
+        expect(api.deleteCoachConversation).toHaveBeenCalledWith('conv-1');
+        expect(within(desktopSidebar).queryByText('Delete Target')).not.toBeInTheDocument();
       });
     });
   });

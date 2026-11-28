@@ -1,180 +1,512 @@
-import React, { useState, useRef, useEffect } from 'react';
-import { Send, MessageSquareCode, Sparkles, RefreshCw, Zap } from 'lucide-react';
+import React, { useState, useRef, useEffect, useCallback } from 'react';
+import { Link } from 'react-router-dom';
+import {
+  Send,
+  Menu,
+  Plus,
+  Sun,
+  Moon,
+  Sparkles,
+  Home,
+  AlertCircle,
+  RefreshCw,
+} from 'lucide-react';
 import { useFitness } from '../context/FitnessContext';
 import { api } from '../services/api';
 import { ChatMessage } from '../components/chat/ChatMessage';
+import { ConversationSidebar } from '../components/chat/ConversationSidebar';
 
-const EXAMPLE_PROMPTS = [
-  "Squats 100 kg 5 reps 3 sets at RPE 8, bench 70 kg for 8 reps x 3, ate 2200 kcal with 160 g protein, slept 7 hours.",
-  "What are the macros and calories in 3 boiled eggs?",
-  "Suggest a 4-day progressive overload workout split for hypertrophy.",
-  "How much protein should I eat per day for my bodyweight?",
-  "3x5 @ 100kg deadlift, legs sore 6/10, resting heart rate 54 bpm",
-  "Ate 200g chicken breast with 150g rice and avocado",
+const LAST_CONV_KEY = 'myfitsync_last_conversation_id';
+const THEME_KEY = 'myfitsync_theme';
+
+const QUICK_PROMPTS = [
+  'How am I doing?',
+  'Plan a leg workout',
+  '3 boiled eggs & 100g oats calories',
+  'What is my BMI and daily target?',
+  'Should I train hard if sore?',
+  'High-protein meal ideas',
 ];
+
+const readStorage = (key) => {
+  try {
+    return window.localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+};
+
+const writeStorage = (key, value) => {
+  try {
+    if (value == null) {
+      window.localStorage.removeItem(key);
+    } else {
+      window.localStorage.setItem(key, value);
+    }
+  } catch {
+    // Ignore storage errors in restricted browsing contexts
+  }
+};
+
+const getInitialTheme = () => {
+  const stored = readStorage(THEME_KEY);
+  if (stored === 'dark' || stored === 'light') return stored;
+  try {
+    if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {
+      return 'dark';
+    }
+  } catch {
+    // Ignore matchMedia errors
+  }
+  return 'light';
+};
 
 export const ChatPage = () => {
   const { user, refreshDashboard } = useFitness();
-  const [messages, setMessages] = useState([
-    {
-      id: 'welcome',
-      sender: 'assistant',
-      reply: `Welcome ${user?.name || 'Athlete'}! I am your MyFitSync AI Fitness Coach (powered like Grok for fitness intelligence).\n\nYou can ask me training & nutrition advice (e.g. "calories in boiled eggs", "suggest a chest routine"), or log multiple sets, meals, and recovery in a single plain English statement.`,
-    },
-  ]);
+
+  const [theme, setTheme] = useState(getInitialTheme);
+  const [conversations, setConversations] = useState([]);
+  const [activeConversationId, setActiveConversationId] = useState(null);
+  const [messages, setMessages] = useState([]);
   const [inputValue, setInputValue] = useState('');
   const [isLoading, setIsLoading] = useState(false);
+  const [isLoadingHistory, setIsLoadingHistory] = useState(true);
+  const [creatingChat, setCreatingChat] = useState(false);
+  const [isDrawerOpen, setIsDrawerOpen] = useState(false);
+  const [errorBanner, setErrorBanner] = useState(null);
+
   const messagesEndRef = useRef(null);
 
-  const scrollToBottom = () => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  // Sync theme class on <html> while ChatPage is mounted; restore light on leave
+  useEffect(() => {
+    try {
+      if (theme === 'dark') {
+        document.documentElement.classList.add('dark');
+      } else {
+        document.documentElement.classList.remove('dark');
+      }
+    } catch {
+      // Ignore DOM issues
+    }
+    return () => {
+      try {
+        document.documentElement.classList.remove('dark');
+      } catch {
+        // Ignore cleanup errors
+      }
+    };
+  }, [theme]);
+
+  const toggleTheme = () => {
+    const next = theme === 'dark' ? 'light' : 'dark';
+    setTheme(next);
+    writeStorage(THEME_KEY, next);
   };
 
   useEffect(() => {
-    scrollToBottom();
-  }, [messages]);
+    messagesEndRef.current?.scrollIntoView?.({ behavior: 'smooth' });
+  }, [messages, isLoading]);
+
+  const loadConversationDetail = useCallback(async (convId) => {
+    if (!convId) {
+      setMessages([]);
+      return;
+    }
+    try {
+      const detail = await api.getCoachConversation(convId);
+      setActiveConversationId(detail.id);
+      writeStorage(LAST_CONV_KEY, detail.id);
+      setMessages(
+        (detail.messages || []).map((m) => ({
+          id: m.id,
+          sender: m.role,
+          role: m.role,
+          reply: m.content,
+          text: m.content,
+        }))
+      );
+      setErrorBanner(null);
+    } catch (err) {
+      setErrorBanner(err.message || 'Could not load conversation messages.');
+    }
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    const init = async () => {
+      setIsLoadingHistory(true);
+      try {
+        const list = await api.listCoachConversations();
+        if (!active) return;
+        const safeList = Array.isArray(list) ? list : [];
+        setConversations(safeList);
+
+        const savedId = readStorage(LAST_CONV_KEY);
+        const target =
+          safeList.find((c) => c.id === savedId) || (safeList.length > 0 ? safeList[0] : null);
+
+        if (target) {
+          await loadConversationDetail(target.id);
+        } else {
+          writeStorage(LAST_CONV_KEY, null);
+          setActiveConversationId(null);
+          setMessages([]);
+        }
+      } catch {
+        if (!active) return;
+        setConversations([]);
+      } finally {
+        if (active) setIsLoadingHistory(false);
+      }
+    };
+    init();
+    return () => {
+      active = false;
+    };
+  }, [loadConversationDetail]);
+
+  const handleSelectConversation = async (convId) => {
+    setIsDrawerOpen(false);
+    await loadConversationDetail(convId);
+  };
+
+  const handleNewChat = async () => {
+    if (creatingChat) return;
+    setCreatingChat(true);
+    setErrorBanner(null);
+    try {
+      const created = await api.createCoachConversation();
+      setConversations((prev) => [created, ...prev.filter((c) => c.id !== created.id)]);
+      setActiveConversationId(created.id);
+      writeStorage(LAST_CONV_KEY, created.id);
+      setMessages([]);
+      setIsDrawerOpen(false);
+    } catch (err) {
+      setErrorBanner(err.message || 'Unable to create new chat.');
+    } finally {
+      setCreatingChat(false);
+    }
+  };
+
+  const handleRenameConversation = async (convId, newTitle) => {
+    try {
+      const updated = await api.renameCoachConversation(convId, newTitle);
+      setConversations((prev) => prev.map((c) => (c.id === convId ? updated : c)));
+      setErrorBanner(null);
+    } catch (err) {
+      setErrorBanner(err.message || 'Failed to rename conversation.');
+    }
+  };
+
+  const handleDeleteConversation = async (convId) => {
+    try {
+      await api.deleteCoachConversation(convId);
+      let nextActiveId = null;
+      setConversations((prev) => {
+        const remaining = prev.filter((c) => c.id !== convId);
+        if (activeConversationId === convId) {
+          nextActiveId = remaining.length > 0 ? remaining[0].id : null;
+        } else {
+          nextActiveId = activeConversationId;
+        }
+        return remaining;
+      });
+      if (activeConversationId === convId) {
+        if (nextActiveId) {
+          await loadConversationDetail(nextActiveId);
+        } else {
+          setActiveConversationId(null);
+          setMessages([]);
+          writeStorage(LAST_CONV_KEY, null);
+        }
+      }
+      setErrorBanner(null);
+    } catch (err) {
+      setErrorBanner(err.message || 'Failed to delete conversation.');
+    }
+  };
 
   const handleSendMessage = async (textToSend) => {
-    const text = textToSend || inputValue;
-    if (!text.trim() || isLoading) return;
+    const raw = typeof textToSend === 'string' ? textToSend : inputValue;
+    const text = raw.trim();
+    if (!text || isLoading) return;
 
-    const userMsg = {
-      id: `user-${Date.now()}`,
-      sender: 'user',
-      text: text.trim(),
-    };
-
-    setMessages((prev) => [...prev, userMsg]);
-    setInputValue('');
+    setErrorBanner(null);
+    const tempUserId = `temp-user-${Date.now()}`;
+    setMessages((prev) => [
+      ...prev,
+      { id: tempUserId, sender: 'user', role: 'user', text },
+    ]);
+    if (typeof textToSend !== 'string') {
+      setInputValue('');
+    }
     setIsLoading(true);
 
     try {
-      const idempotencyKey = `chatpage-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`;
-      const response = await api.sendChatMessage(text, user?.timezone, idempotencyKey);
+      let convId = activeConversationId;
+      if (!convId) {
+        const created = await api.createCoachConversation();
+        convId = created.id;
+        setActiveConversationId(convId);
+        writeStorage(LAST_CONV_KEY, convId);
+        setConversations((prev) => [created, ...prev.filter((c) => c.id !== created.id)]);
+      }
 
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: `bot-${Date.now()}`,
-          sender: 'assistant',
-          reply: response.reply,
-          saved: response.saved,
-          clarifications: response.clarifications,
-          warnings: response.warnings,
-          metrics: response.metrics,
-        },
-      ]);
+      const res = await api.sendCoachMessage(convId, text, user?.timezone);
 
-      const saved = response.saved || {};
-      if (
-        (saved.workouts && saved.workouts.length > 0) ||
-        (saved.nutrition && saved.nutrition.length > 0) ||
-        (saved.readiness && saved.readiness.length > 0)
-      ) {
-        refreshDashboard();
+      const updatedConv = res.conversation;
+      if (updatedConv) {
+        setConversations((prev) => [
+          updatedConv,
+          ...prev.filter((c) => c.id !== updatedConv.id),
+        ]);
+      }
+
+      setMessages((prev) => {
+        const withoutTemp = prev.filter((m) => m.id !== tempUserId);
+        return [
+          ...withoutTemp,
+          {
+            id: res.user_message?.id || tempUserId,
+            sender: 'user',
+            role: 'user',
+            text: res.user_message?.content || text,
+          },
+          {
+            id: res.assistant_message?.id || `bot-${Date.now()}`,
+            sender: 'assistant',
+            role: 'assistant',
+            reply: res.assistant_message?.content || res.reply || '',
+          },
+        ];
+      });
+
+      if (res.profile_updated && Object.keys(res.profile_updated).length > 0) {
+        refreshDashboard?.();
       }
     } catch (err) {
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: `err-${Date.now()}`,
-          sender: 'assistant',
-          reply: `Sorry, an error occurred: ${err.message}`,
-          warnings: [],
-        },
-      ]);
+      setMessages((prev) => prev.filter((m) => m.id !== tempUserId));
+      setInputValue(text);
+      setErrorBanner(err.message || 'Unable to reach AI Coach right now. Please try again.');
     } finally {
       setIsLoading(false);
     }
   };
 
+  const activeConv = conversations.find((c) => c.id === activeConversationId);
+  const activeTitle = activeConv?.title || 'MyFitSync AI Coach';
+
   return (
-    <div className="flex flex-col h-[calc(100vh-8rem)] md:h-[calc(100vh-6.5rem)] rounded-2xl border border-sage-border bg-white overflow-hidden shadow-card transition-colors">
-      {/* Top Header */}
-      <div className="flex items-center justify-between border-b border-sage-border bg-white px-6 py-4">
-        <div className="flex items-center gap-3">
-          <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-sage-mint text-sage-action border border-sage-sage/30 shadow-sm">
-            <Zap className="h-5 w-5 fill-sage-action" />
-          </div>
-          <div>
-            <h1 className="text-sm font-bold text-sage-forest flex items-center gap-2">
-              <span>MyFitSync Intelligence Assistant</span>
-              <span className="text-[10px] font-bold uppercase tracking-wider bg-sage-mint text-sage-action border border-sage-sage/30 px-2 py-0.5 rounded-full">
-                AI Coach
-              </span>
-            </h1>
-            <p className="text-[11px] text-sage-muted">
-              Instant fitness questions & deterministic plain-English multi-intent logging
-            </p>
-          </div>
-        </div>
-      </div>
+    <div
+      className={`${theme === 'dark' ? 'dark' : ''} flex h-full w-full max-w-full overflow-hidden bg-[#F6FAF7] dark:bg-[#0F1714] text-[#263D32] dark:text-[#E7F0EA]`}
+    >
+      {/* Desktop Persistent Sidebar */}
+      <aside
+        aria-label="Desktop Conversations Sidebar"
+        className="hidden md:flex md:w-72 shrink-0 flex-col border-r border-[#E5EDE7] dark:border-[#243830]"
+      >
+        <ConversationSidebar
+          conversations={conversations}
+          activeConversationId={activeConversationId}
+          onSelectConversation={handleSelectConversation}
+          onNewChat={handleNewChat}
+          onRenameConversation={handleRenameConversation}
+          onDeleteConversation={handleDeleteConversation}
+          creatingChat={creatingChat}
+        />
+      </aside>
 
-      {/* Message Feed */}
-      <div className="flex-1 overflow-y-auto p-4 md:p-6 space-y-4 bg-sage-bg/30">
-        {messages.map((msg) => (
-          <ChatMessage
-            key={msg.id}
-            message={msg}
-            onSelectChip={(chipText) => handleSendMessage(chipText)}
+      {/* Mobile Left Conversation Drawer (closes on tap outside) */}
+      {isDrawerOpen && (
+        <div
+          className="md:hidden fixed inset-0 z-50 flex"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Conversations drawer"
+        >
+          <div className="relative z-10 h-full w-72 max-w-[82vw] shrink-0 shadow-2xl border-r border-[#E5EDE7] dark:border-[#243830]">
+            <ConversationSidebar
+              conversations={conversations}
+              activeConversationId={activeConversationId}
+              onSelectConversation={handleSelectConversation}
+              onNewChat={handleNewChat}
+              onRenameConversation={handleRenameConversation}
+              onDeleteConversation={handleDeleteConversation}
+              onCloseMobile={() => setIsDrawerOpen(false)}
+              creatingChat={creatingChat}
+              isMobileDrawer
+            />
+          </div>
+          <div
+            data-testid="drawer-backdrop"
+            onClick={() => setIsDrawerOpen(false)}
+            className="flex-1 h-full bg-black/45"
           />
-        ))}
+        </div>
+      )}
 
-        {isLoading && (
-          <div className="flex justify-start mb-4">
-            <div className="flex items-center gap-2 rounded-2xl bg-white border border-sage-border px-4 py-3 text-xs text-sage-muted shadow-sm">
-              <RefreshCw className="h-4 w-4 animate-spin text-sage-action" />
-              <span>Analyzing athletic intelligence & processing records...</span>
+      {/* Main Chat Column */}
+      <div className="flex min-w-0 flex-1 flex-col h-full">
+        {/* Compact <=56px Header */}
+        <header className="h-14 max-h-14 shrink-0 flex items-center justify-between gap-2 px-3 sm:px-4 border-b border-[#E5EDE7] dark:border-[#243830] bg-white/95 dark:bg-[#131E19]/95 backdrop-blur-md">
+          <div className="flex min-w-0 items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setIsDrawerOpen(true)}
+              aria-label="Open conversations"
+              className="md:hidden flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-[#263D32] dark:text-[#E7F0EA] hover:bg-[#EDF5EF] dark:hover:bg-[#1E352B]"
+            >
+              <Menu className="h-5 w-5" />
+            </button>
+            <div className="min-w-0">
+              <h1 className="truncate text-sm font-bold text-[#263D32] dark:text-[#E7F0EA]">
+                {activeTitle}
+              </h1>
+              <p className="truncate text-[11px] text-[#77847C] dark:text-[#9CB0A4]">
+                Personal Coach • {user?.name || 'Athlete'}
+              </p>
             </div>
           </div>
-        )}
-        <div ref={messagesEndRef} />
-      </div>
 
-      {/* Quick Prompts Bar */}
-      <div className="border-t border-sage-border bg-white px-6 py-3">
-        <div className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-sage-muted mb-2">
-          <Sparkles className="h-3.5 w-3.5 text-sage-action" />
-          <span>Quick Prompts:</span>
-        </div>
-        <div className="flex flex-wrap gap-2">
-          {EXAMPLE_PROMPTS.slice(0, 4).map((prompt, i) => (
+          <div className="flex items-center gap-1 shrink-0">
             <button
-              key={i}
-              onClick={() => handleSendMessage(prompt)}
-              className="text-xs font-semibold text-sage-forest hover:text-sage-action hover:border-sage-sage bg-sage-surface px-3 py-1.5 rounded-xl border border-sage-border transition-all text-left line-clamp-1 max-w-sm active:scale-95 shadow-sm"
+              type="button"
+              onClick={handleNewChat}
+              disabled={creatingChat}
+              aria-label="Header New chat"
+              title="New chat"
+              className="md:hidden flex h-11 w-11 items-center justify-center rounded-xl text-[#6BA985] hover:bg-[#EDF5EF] dark:hover:bg-[#1E352B]"
             >
-              "{prompt}"
+              <Plus className="h-5 w-5" />
             </button>
-          ))}
-        </div>
-      </div>
+            <button
+              type="button"
+              onClick={toggleTheme}
+              aria-label="Toggle theme"
+              title={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+              className="flex h-11 w-11 items-center justify-center rounded-xl text-[#77847C] dark:text-[#9CB0A4] hover:bg-[#EDF5EF] dark:hover:bg-[#1E352B] hover:text-[#263D32] dark:hover:text-white"
+            >
+              {theme === 'dark' ? <Sun className="h-5 w-5" /> : <Moon className="h-5 w-5" />}
+            </button>
+            <Link
+              to="/dashboard"
+              aria-label="Back to Dashboard"
+              title="Dashboard"
+              className="md:hidden flex h-11 w-11 items-center justify-center rounded-xl text-[#77847C] dark:text-[#9CB0A4] hover:bg-[#EDF5EF] dark:hover:bg-[#1E352B]"
+            >
+              <Home className="h-5 w-5" />
+            </Link>
+          </div>
+        </header>
 
-      {/* Input Form */}
-      <div className="border-t border-sage-border bg-white p-4">
+        {/* Scrollable Messages Area */}
+        <div className="flex-1 overflow-y-auto overflow-x-hidden px-3 sm:px-5 py-4 space-y-2">
+          {errorBanner && (
+            <div
+              role="alert"
+              className="mb-3 flex items-center justify-between gap-2 rounded-xl border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/40 px-3.5 py-2.5 text-xs text-red-700 dark:text-red-300"
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <AlertCircle className="h-4 w-4 shrink-0" />
+                <span className="break-words">{errorBanner}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setErrorBanner(null)}
+                className="shrink-0 font-bold underline"
+              >
+                Dismiss
+              </button>
+            </div>
+          )}
+
+          {isLoadingHistory ? (
+            <div className="flex items-center justify-center py-12 text-xs text-[#77847C] dark:text-[#9CB0A4]">
+              <RefreshCw className="h-4 w-4 animate-spin mr-2 text-[#6BA985]" />
+              Loading your coach conversations...
+            </div>
+          ) : messages.length === 0 ? (
+            <div className="mx-auto max-w-xl py-6 text-center space-y-4">
+              <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-[#DCEFE3] dark:bg-[#1E352B] text-[#6BA985] border border-[#A8D5B5]/40 dark:border-[#2E4D40]">
+                <Sparkles className="h-6 w-6" />
+              </div>
+              <div className="space-y-1.5 px-2">
+                <h2 className="text-base font-bold text-[#263D32] dark:text-[#E7F0EA]">
+                  Hi {user?.name || 'Athlete'}, ready to train smarter?
+                </h2>
+                <p className="text-xs leading-relaxed text-[#77847C] dark:text-[#9CB0A4]">
+                  I tailor nutrition estimates, workout plans, recovery checks, and progress insights directly to your profile and recent logs.
+                </p>
+              </div>
+            </div>
+          ) : (
+            <div className="mx-auto max-w-3xl">
+              {messages.map((msg) => (
+                <ChatMessage key={msg.id} message={msg} onSelectChip={(val) => setInputValue(val)} />
+              ))}
+            </div>
+          )}
+
+          {isLoading && (
+            <div data-testid="typing-indicator" className="mx-auto max-w-3xl flex justify-start mb-3">
+              <div className="flex items-center gap-2 rounded-2xl rounded-tl-sm border border-[#E5EDE7] dark:border-[#243830] bg-white dark:bg-[#16221D] px-4 py-2.5 text-xs text-[#77847C] dark:text-[#9CB0A4] shadow-sm">
+                <span className="flex gap-1">
+                  <span className="h-1.5 w-1.5 rounded-full bg-[#6BA985] animate-bounce [animation-delay:-0.2s]" />
+                  <span className="h-1.5 w-1.5 rounded-full bg-[#6BA985] animate-bounce [animation-delay:-0.1s]" />
+                  <span className="h-1.5 w-1.5 rounded-full bg-[#6BA985] animate-bounce" />
+                </span>
+                <span className="font-medium">Coach is thinking...</span>
+              </div>
+            </div>
+          )}
+
+          <div ref={messagesEndRef} />
+        </div>
+
+        {/* Horizontal Scrolling Quick Prompt Chips */}
+        <div className="shrink-0 border-t border-[#E5EDE7]/70 dark:border-[#243830]/70 bg-[#F6FAF7]/90 dark:bg-[#0F1714]/90 px-3 py-2">
+          <div className="flex items-center gap-2 overflow-x-auto no-scrollbar max-w-full">
+            {QUICK_PROMPTS.map((prompt) => (
+              <button
+                key={prompt}
+                type="button"
+                onClick={() => handleSendMessage(prompt)}
+                disabled={isLoading}
+                className="shrink-0 whitespace-nowrap rounded-full border border-[#A8D5B5]/60 dark:border-[#2E4D40] bg-white dark:bg-[#16221D] px-3 py-1.5 text-xs font-semibold text-[#263D32] dark:text-[#DCEFE3] hover:bg-[#DCEFE3] dark:hover:bg-[#1E352B] transition-colors disabled:opacity-50"
+              >
+                {prompt}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Pinned Bottom Composer Bar */}
         <form
           onSubmit={(e) => {
             e.preventDefault();
             handleSendMessage();
           }}
-          className="flex items-center gap-2"
+          className="shrink-0 border-t border-[#E5EDE7] dark:border-[#243830] bg-white dark:bg-[#131E19] px-3 py-2.5"
         >
-          <input
-            type="text"
-            value={inputValue}
-            onChange={(e) => setInputValue(e.target.value)}
-            placeholder="Type your workout, nutrition, or ask AI advice in plain English... (e.g. 'Squats 100kg 5x5, ate 2 boiled eggs')"
-            className="flex-1 rounded-xl border border-sage-border bg-sage-surface/60 px-4 py-3 text-sm text-sage-forest placeholder-sage-muted/60 focus:border-sage-action focus:outline-none focus:ring-1 focus:ring-sage-action transition-all shadow-sm font-medium"
-            disabled={isLoading}
-          />
-          <button
-            type="submit"
-            disabled={isLoading || !inputValue.trim()}
-            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-sage-action hover:bg-sage-forest text-white font-bold shadow-card disabled:opacity-30 disabled:pointer-events-none transition-all active:scale-95"
-            aria-label="Send Message"
-          >
-            <Send className="h-4 w-4" />
-          </button>
+          <div className="mx-auto flex max-w-3xl items-center gap-2">
+            <input
+              type="text"
+              value={inputValue}
+              onChange={(e) => setInputValue(e.target.value)}
+              disabled={isLoading}
+              placeholder="Ask your coach or type your workout, meal, or recovery..."
+              aria-label="Message input"
+              className="min-w-0 flex-1 rounded-xl border border-[#E5EDE7] dark:border-[#243830] bg-[#F6FAF7] dark:bg-[#0F1714] px-3.5 min-h-[44px] text-base sm:text-sm text-[#263D32] dark:text-[#E7F0EA] placeholder:text-[#77847C] dark:placeholder:text-[#7A9184] focus:border-[#6BA985] focus:outline-none"
+            />
+            <button
+              type="submit"
+              disabled={!inputValue.trim() || isLoading}
+              aria-label="Send Message"
+              className="flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-xl bg-[#6BA985] hover:bg-[#5A9473] text-white px-3.5 shadow-sm transition-colors disabled:opacity-50"
+            >
+              <Send className="h-4 w-4" />
+            </button>
+          </div>
         </form>
       </div>
     </div>

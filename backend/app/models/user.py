@@ -27,13 +27,15 @@ class User(Base):
     target_carbs_g = Column(Float, nullable=True)
     target_fat_g = Column(Float, nullable=True)
     hide_calorie_targets = Column(Boolean, nullable=False, default=False, server_default="false")
+    training_experience = Column(String(500), nullable=True)
+    injury_history = Column(String(1000), nullable=True)
     timezone = Column(String(50), nullable=False, default="UTC")
     created_at = Column(DateTime, nullable=False, default=lambda: datetime.now(UTC))
 
     __table_args__ = (
-        CheckConstraint("bodyweight_kg > 0", name="chk_user_bodyweight_positive"),
-        CheckConstraint("height_cm IS NULL OR (height_cm >= 100 AND height_cm <= 250)", name="chk_user_height_range"),
-        CheckConstraint("age IS NULL OR (age >= 13 AND age <= 100)", name="chk_user_age_range"),
+        CheckConstraint("bodyweight_kg >= 20 AND bodyweight_kg <= 400", name="chk_user_bodyweight_positive"),
+        CheckConstraint("height_cm IS NULL OR (height_cm >= 50 AND height_cm <= 260)", name="chk_user_height_range"),
+        CheckConstraint("age IS NULL OR (age >= 10 AND age <= 100)", name="chk_user_age_range"),
         CheckConstraint("sex IS NULL OR sex IN ('male', 'female')", name="chk_user_sex_valid"),
         CheckConstraint(
             "activity_level IS NULL OR activity_level IN ('sedentary', 'light', 'moderate', 'very_active', 'extra_active')",

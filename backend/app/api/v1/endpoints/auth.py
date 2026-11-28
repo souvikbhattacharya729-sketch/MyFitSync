@@ -59,6 +59,8 @@ def register(user_in: UserRegister, db: Session = Depends(get_db)):
         target_carbs_g=user_in.target_carbs_g,
         target_fat_g=user_in.target_fat_g,
         hide_calorie_targets=user_in.hide_calorie_targets,
+        training_experience=user_in.training_experience.strip() if user_in.training_experience else None,
+        injury_history=user_in.injury_history.strip() if user_in.injury_history else None,
         timezone=user_in.timezone or "UTC",
     )
     db.add(user)
@@ -160,6 +162,10 @@ def update_current_user_profile(
         user.target_fat_g = profile_update.target_fat_g
     if profile_update.hide_calorie_targets is not None:
         user.hide_calorie_targets = profile_update.hide_calorie_targets
+    if profile_update.training_experience is not None:
+        user.training_experience = profile_update.training_experience.strip() or None
+    if profile_update.injury_history is not None:
+        user.injury_history = profile_update.injury_history.strip() or None
     if profile_update.timezone is not None:
         user.timezone = profile_update.timezone
 

@@ -18,10 +18,18 @@
   }
 
   html.dark, body.dark {
-    color-scheme: light !important;
-    background-color: #F6FAF7 !important;
-    color: #263D32 !important;
+    color-scheme: dark;
+    background-color: #0F1714;
+    color: #E7F0EA;
   }
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
 }
 
 /* Explicit Mint & Sage semantic token classes */
