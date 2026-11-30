@@ -1,3 +1,4 @@
+import re
 from unittest.mock import MagicMock, patch
 
 from app.services import coach_service
@@ -124,3 +125,32 @@ def test_disclaimer_appears_only_once_even_when_model_repeats_it(db_session, tes
     assert reply is not None
     assert reply.count(COACH_DISCLAIMER) == 1
     assert reply.lower().count("not medical advice") == 1
+
+
+def test_latex_removed_from_coach_replies():
+    out1 = sanitize_coach_text("Height squared: $1.80 \\times 1.80 = 3.24$ m^2.")
+    assert out1 == "Height squared: 1.80 × 1.80 = 3.24 m^2."
+    assert "$" not in out1
+    assert "\\" not in out1
+
+    out2 = sanitize_coach_text("Formula: $\\text{BMI} = \\frac{78.0}{3.24} = 24.07$.")
+    assert "$" not in out2
+    assert "\\" not in out2
+    assert "BMI = 78.0 / 3.24 = 24.07" in out2
+
+
+def test_five_bold_phrases_keeps_only_two_and_max_one_safety_note():
+    text = (
+        "**Daily Target:** 2800 kcal. "
+        "**Safety Note:** Stop if sharp pain occurs. "
+        "**Medical Warning:** Consult a doctor if swollen. "
+        "**Protein Goal:** 150g per day. "
+        "**Next Step:** Log dinner tonight."
+    )
+    out = sanitize_coach_text(text)
+    kept = re.findall(r"\*\*([^\n]+?)\*\*", out)
+    assert len(kept) == 2
+    assert kept == ["Daily Target:", "Safety Note:"]
+    assert "Medical Warning: Consult a doctor if swollen." in out
+    assert "Protein Goal: 150g per day." in out
+    assert "Next Step: Log dinner tonight." in out

@@ -51,9 +51,10 @@ SYSTEM_PROMPT = (
     "- Keep any single reply concise and under about 500 words.\n"
     "- If a request needs more than 500 words (such as a full workout and a full day of meals), give the first part (the workout plan) completely, then end cleanly with this exact final line: \"Reply 'food plan' for the meal plan.\" Never end mid-sentence or mid-list.\n"
     "- Write in plain sentences with brief 'Why' reasoning and a concrete 'Next step'.\n"
-    "- Use **bold** only for important notes: safety warnings, medical referrals, key totals, and the single most important action. Use at most two bold phrases per reply.\n"
+    "- Use **bold** only for important notes: safety warnings, medical referrals, key totals, and the single most important action. Use at most two bold phrases per reply, and at most one of them may be a safety or medical note.\n"
     "- For lists, use simple numbered lines ('1.', '2.') or short lines without any bullet symbol.\n"
     "- Never use the asterisk character in any other way (use '×' for multiplication).\n"
+    "- Never use LaTeX, '$' math delimiters, or backslash commands like '\\times' or '\\frac' — write math in plain text like '1.80 × 1.80 = 3.24'.\n"
     "- Never use '#' headings. Use a bold phrase on its own line instead, if a heading is needed.\n"
     "- Do NOT include the general disclaimer sentence yourself; it is appended automatically.\n\n"
     "MENTAL HEALTH & DISORDERED EATING SAFETY:\n"
@@ -328,8 +329,69 @@ def _is_disclaimer_line(line: str) -> bool:
     return s.startswith("General guidance and estimates") or "not medical advice" in s.lower()
 
 
+def _clean_latex(text: str) -> str:
+    """Convert $...$ math spans and backslash LaTeX commands into plain readable text."""
+    if "$" not in text and "\\" not in text:
+        return text
+
+    def _clean_math_expr(expr: str) -> str:
+        s = expr
+        s = re.sub(r"\\(?:text|mathrm|mathbf|textbf|mathit)\s*\{([^{}]*)\}", r"\1", s)
+        # Convert nested/simple \frac{a}{b} -> a / b (run twice for simple nesting)
+        for _ in range(2):
+            s = re.sub(r"\\frac\s*\{([^{}]*)\}\s*\{([^{}]*)\}", r"\1 / \2", s)
+        for cmd, rep in (
+            (r"\\times\b", " × "),
+            (r"\\cdot\b", " × "),
+            (r"\\div\b", " ÷ "),
+            (r"\\approx\b", " ≈ "),
+            (r"\\pm\b", " ± "),
+            (r"\\geq?\b", " >= "),
+            (r"\\leq?\b", " <= "),
+            (r"\\neq\b", " != "),
+            (r"\\left\b", ""),
+            (r"\\right\b", ""),
+        ):
+            s = re.sub(cmd, rep, s)
+        s = re.sub(r"\\[A-Za-z]+", "", s)
+        s = s.replace("{", "").replace("}", "")
+        s = re.sub(r"\s{2,}", " ", s).strip()
+        return s
+
+    # Unwrap balanced $$...$$ and $...$ math blocks
+    cleaned = re.sub(r"\$\$([^$]+?)\$\$", lambda m: _clean_math_expr(m.group(1)), text)
+    cleaned = re.sub(r"\$([^$\n]+?)\$", lambda m: _clean_math_expr(m.group(1)), cleaned)
+
+    # Also clean any standalone backslash LaTeX commands outside $...$
+    if "\\" in cleaned:
+        cleaned = _clean_math_expr(cleaned) if re.search(r"\\(?:frac|times|cdot|div|approx|pm|text|mathrm|left|right)\b", cleaned) else cleaned
+
+    return cleaned
+
+
+_SAFETY_BOLD_KEYWORDS: Tuple[str, ...] = (
+    "safety",
+    "medical",
+    "pain",
+    "injury",
+    "doctor",
+    "physician",
+    "physiotherapist",
+    "consult",
+    "warning",
+    "caution",
+    "stop immediately",
+)
+
+
+def _is_safety_or_medical_bold(inner: str) -> bool:
+    low = inner.lower()
+    return any(kw in low for kw in _SAFETY_BOLD_KEYWORDS)
+
+
 def _sanitize_body_text(body: str) -> str:
-    """Clean markdown symbols from coach body text while keeping up to 2 short **bold** notes."""
+    """Clean markdown/LaTeX symbols from coach body text while keeping up to 2 short **bold** notes."""
+    body = _clean_latex(body)
     processed_lines: List[str] = []
     for raw_line in body.splitlines():
         line = raw_line.rstrip()
@@ -341,12 +403,19 @@ def _sanitize_body_text(body: str) -> str:
 
     joined = "\n".join(processed_lines)
 
-    # Protect up to two short (<80 char) single-line **bold** spans; unwrap extra/long bold pairs
+    # Protect up to two short (<80 char) single-line **bold** spans (max 1 safety/medical note); unwrap extras
     kept_bold_spans: List[str] = []
+    safety_bold_count = 0
 
     def _replace_bold(match: re.Match[str]) -> str:
+        nonlocal safety_bold_count
         inner = match.group(1)
+        is_safety = _is_safety_or_medical_bold(inner)
         if len(kept_bold_spans) < 2 and len(inner) < 80 and inner.strip():
+            if is_safety and safety_bold_count >= 1:
+                return inner
+            if is_safety:
+                safety_bold_count += 1
             token = f"\x00BOLD{len(kept_bold_spans)}\x00"
             kept_bold_spans.append(f"**{inner}**")
             return token
