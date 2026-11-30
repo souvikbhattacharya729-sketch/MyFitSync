@@ -14,7 +14,7 @@ class User(Base):
     email = Column(String(255), unique=True, nullable=False, index=True)
     hashed_password = Column(String(255), nullable=False)
     name = Column(String(100), nullable=False)
-    bodyweight_kg = Column(Float, nullable=False, default=75.0)
+    bodyweight_kg = Column(Float, nullable=True, default=None)
     height_cm = Column(Float, nullable=True)
     age = Column(Integer, nullable=True)
     sex = Column(String(10), nullable=True)  # 'male' or 'female'
@@ -33,7 +33,10 @@ class User(Base):
     created_at = Column(DateTime, nullable=False, default=lambda: datetime.now(UTC))
 
     __table_args__ = (
-        CheckConstraint("bodyweight_kg >= 20 AND bodyweight_kg <= 400", name="chk_user_bodyweight_positive"),
+        CheckConstraint(
+            "bodyweight_kg IS NULL OR (bodyweight_kg >= 20 AND bodyweight_kg <= 400)",
+            name="chk_user_bodyweight_positive",
+        ),
         CheckConstraint("height_cm IS NULL OR (height_cm >= 50 AND height_cm <= 260)", name="chk_user_height_range"),
         CheckConstraint("age IS NULL OR (age >= 10 AND age <= 100)", name="chk_user_age_range"),
         CheckConstraint("sex IS NULL OR sex IN ('male', 'female')", name="chk_user_sex_valid"),

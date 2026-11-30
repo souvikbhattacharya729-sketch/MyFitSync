@@ -154,3 +154,55 @@ def test_five_bold_phrases_keeps_only_two_and_max_one_safety_note():
     assert "Medical Warning: Consult a doctor if swollen." in out
     assert "Protein Goal: 150g per day." in out
     assert "Next Step: Log dinner tonight." in out
+
+
+def test_new_user_without_bodyweight_asks_only_for_bodyweight_and_no_gram_number(client, monkeypatch):
+    monkeypatch.setenv("COACH_ENABLED", "true")
+    monkeypatch.setenv("GROQ_API_KEY", "mock_key")
+
+    reg_res = client.post(
+        "/api/v1/auth/register",
+        json={
+            "email": "nobodyweight@example.com",
+            "password": "StrongPassword123!",
+            "name": "No Weight User",
+        },
+    )
+    assert reg_res.status_code == 201
+    assert reg_res.json()["bodyweight_kg"] is None
+
+    login_res = client.post(
+        "/api/v1/auth/login",
+        json={"email": "nobodyweight@example.com", "password": "StrongPassword123!"},
+    )
+    headers = {"Authorization": f"Bearer {login_res.json()['access_token']}"}
+    conv = client.post("/api/v1/coach/conversations", json={}, headers=headers).json()
+
+    # Even if mocked LLM tries to assume 70kg and output a gram number, coach enforces bodyweight-only question
+    mock_client = _mock_groq("Assuming 70 kg, eat 120g of protein per day.")
+    with patch.object(coach_service, "get_client", return_value=mock_client):
+        res_b1 = client.post(
+            f"/api/v1/coach/conversations/{conv['id']}/messages",
+            json={"content": "How much protein should I eat?"},
+            headers=headers,
+        )
+    assert res_b1.status_code == 200
+    b1_reply = res_b1.json()["assistant_message"]["content"]
+    assert "weight" in b1_reply.lower()
+    assert "?" in b1_reply
+    assert not re.search(r"\b\d+(?:\.\d+)?\s*(?:g|grams?)\b", b1_reply, re.I)
+
+    # Reply "78 kg" saves to profile and calculates with 78 kg
+    mock_client2 = _mock_groq("At 78.0 kg, aim for 125g to 172g protein per day as an estimate.")
+    with patch.object(coach_service, "get_client", return_value=mock_client2):
+        res_b2 = client.post(
+            f"/api/v1/coach/conversations/{conv['id']}/messages",
+            json={"content": "78 kg"},
+            headers=headers,
+        )
+    assert res_b2.status_code == 200
+    assert res_b2.json()["profile_updated"]["bodyweight_kg"] == 78.0
+    sent_b2 = mock_client2.chat.completions.create.call_args.kwargs["messages"][-1]["content"]
+    assert "Weight: 78.0 kg" in sent_b2
+    me = client.get("/api/v1/auth/me", headers=headers).json()
+    assert me["bodyweight_kg"] == 78.0

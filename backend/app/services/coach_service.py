@@ -29,9 +29,9 @@ SYSTEM_PROMPT = (
     "- Never invent workouts, meals, or numbers that are not in the data, and always label calculated numbers as estimates.\n"
     "- Never leak private health or profile numbers across users.\n\n"
     "MISSING INFORMATION RULE:\n"
-    "- Only if a specific profile value required for the calculation or answer is missing ('Not specified') — "
-    "for example height for BMI, or weight/age/sex/activity/goal for TDEE or macro targets — ask ONE short, "
-    "focused question for that missing value first. Never guess body numbers.\n\n"
+    "- If Weight (bodyweight_kg) in the profile is 'Not specified', you MUST ask ONLY one short question for their bodyweight (for example, 'What is your current bodyweight in kg or lbs?') BEFORE giving ANY protein gram number, calorie number, TDEE, or BMI estimate. Never guess or assume a weight.\n"
+    "- When Weight IS specified even if age, sex, activity, or goal are 'Not specified', give general protein ranges directly from their actual bodyweight without assuming missing demographics or assumed weights.\n"
+    "- Only if another specific profile value required for the calculation is missing ('Not specified') — such as height for BMI, or age/sex/activity/goal for TDEE — ask ONE short, focused question for that missing value first. Never guess body numbers.\n\n"
     "INJURY & MEDICAL SAFETY RULES:\n"
     "- You are not a doctor: for injuries, pain, symptoms, medication, pregnancy, or medical conditions, "
     "explicitly state that you cannot diagnose and recommend consulting a qualified healthcare professional.\n"
@@ -329,6 +329,11 @@ def _is_disclaimer_line(line: str) -> bool:
     return s.startswith("General guidance and estimates") or "not medical advice" in s.lower()
 
 
+def _needs_bodyweight(question: str) -> bool:
+    low = (question or "").lower()
+    return bool(re.search(r"\b(protein|calories?|kcal|tdee|bmr|bmi|macros?|daily target)\b", low))
+
+
 def _clean_latex(text: str) -> str:
     """Convert $...$ math spans and backslash LaTeX commands into plain readable text."""
     if "$" not in text and "\\" not in text:
@@ -472,6 +477,10 @@ def build_context(db: Session, user: User, include_targets: bool = True) -> str:
     target_lines: List[str] = []
     if withhold_calories:
         target_lines.append("Targets: withheld")
+    elif getattr(user, "bodyweight_kg", None) is None:
+        target_lines.append(
+            "CRITICAL MISSING VALUE: Weight (bodyweight_kg) is Not specified. Ask ONLY for bodyweight in one short question before giving any protein or calorie number. Do NOT assume any weight."
+        )
     else:
         calc = calculate_user_targets(user)
         custom_p = getattr(user, "target_protein_g", None)
@@ -747,6 +756,20 @@ def coach_reply_with_meta(
     # 7. On success, strip any model-emitted disclaimer lines, sanitize body, and append COACH_DISCLAIMER once:
     cleaned_lines = [ln for ln in (reply_text or "").splitlines() if not _is_disclaimer_line(ln)]
     sanitized_body = sanitize_coach_text("\n".join(cleaned_lines).strip()).strip()
+
+    # Enforce missing-bodyweight guardrail: never emit protein grams or calorie numbers without bodyweight
+    if (
+        getattr(user, "bodyweight_kg", None) is None
+        and _needs_bodyweight(question)
+        and not _mentions(question, RESTRICTION_WORDS)
+    ):
+        has_gram_or_cal = bool(
+            re.search(r"\b\d+(?:\.\d+)?\s*(?:g|grams?|kcal|calories?)\b", sanitized_body, re.I)
+        )
+        asks_weight = "weight" in sanitized_body.lower() and "?" in sanitized_body
+        if has_gram_or_cal or not asks_weight:
+            sanitized_body = "What is your current bodyweight (in kg or lbs) so I can give you an accurate recommendation?"
+
     if sanitized_body:
         return f"{sanitized_body}\n\n{COACH_DISCLAIMER}", applied_updates
     return COACH_DISCLAIMER, applied_updates

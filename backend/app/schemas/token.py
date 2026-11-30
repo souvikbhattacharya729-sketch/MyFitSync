@@ -20,7 +20,7 @@ class UserRegister(BaseModel):
     email: EmailStr
     password: str = Field(..., min_length=10)
     name: str = Field(..., min_length=1, max_length=100)
-    bodyweight_kg: float = Field(default=75.0, ge=20.0, le=400.0)
+    bodyweight_kg: float | None = Field(default=None, ge=20.0, le=400.0)
     height_cm: float | None = Field(default=None, ge=50.0, le=260.0)
     age: int | None = Field(default=None, ge=10, le=100)
     sex: str | None = Field(default=None, pattern="^(male|female)$")
@@ -67,7 +67,7 @@ class UserOut(BaseModel):
     user_id: str
     email: str
     name: str
-    bodyweight_kg: float
+    bodyweight_kg: float | None = None
     height_cm: float | None = None
     age: int | None = None
     sex: str | None = None
