@@ -1,0 +1,126 @@
+from unittest.mock import MagicMock, patch
+
+from app.services import coach_service
+from app.services.coach_service import (
+    COACH_DISCLAIMER,
+    SYSTEM_PROMPT,
+    build_context,
+    coach_reply,
+    sanitize_coach_text,
+)
+
+
+def _mock_groq(text: str, finish_reason: str = "stop"):
+    mock_client = MagicMock()
+    mock_resp = MagicMock()
+    mock_choice = MagicMock()
+    mock_choice.message.content = text
+    mock_choice.finish_reason = finish_reason
+    mock_resp.choices = [mock_choice]
+    mock_client.chat.completions.create.return_value = mock_resp
+    return mock_client
+
+
+def test_saved_targets_used_instead_of_calculated_values(db_session, test_user_a, monkeypatch):
+    test_user_a.age = 27
+    test_user_a.sex = "male"
+    test_user_a.height_cm = 180.0
+    test_user_a.bodyweight_kg = 78.0
+    test_user_a.activity_level = "moderate"
+    test_user_a.goal = "gain"
+    test_user_a.target_calories = 2800
+    test_user_a.target_protein_g = 150.0
+    test_user_a.target_carbs_g = 320.0
+    test_user_a.target_fat_g = 80.0
+    db_session.commit()
+
+    ctx = build_context(db_session, test_user_a)
+    assert "Targets (set by you):" in ctx
+    assert "Daily Target: 2800 kcal (set by you)" in ctx
+    assert "Protein: 150.0g (set by you)" in ctx
+    assert "3051" not in ctx
+    assert "140.4" not in ctx
+
+    monkeypatch.setenv("COACH_ENABLED", "true")
+    monkeypatch.setenv("GROQ_API_KEY", "mock_key")
+    mock_client = _mock_groq("Using your saved profile targets, aim for 2800 kcal and 150g protein per day.")
+    with patch.object(coach_service, "get_client", return_value=mock_client):
+        reply = coach_reply(db_session, test_user_a, "How much protein and calories should I eat?")
+
+    sent_user_prompt = mock_client.chat.completions.create.call_args.kwargs["messages"][-1]["content"]
+    assert "Targets (set by you):" in sent_user_prompt
+    assert "2800 kcal" in sent_user_prompt
+    assert "150.0g" in sent_user_prompt
+    assert "2800 kcal" in (reply or "")
+    assert "150g protein" in (reply or "")
+
+
+def test_leg_split_has_multiple_day_headings(db_session, test_user_a, monkeypatch):
+    test_user_a.injury_history = "mild right knee pain"
+    db_session.commit()
+
+    assert "2 to 3 training days" in SYSTEM_PROMPT
+    monkeypatch.setenv("COACH_ENABLED", "true")
+    monkeypatch.setenv("GROQ_API_KEY", "mock_key")
+
+    split_text = (
+        "Here is a 2-day knee-friendly leg split.\n\n"
+        "Day 1: Quad Focus\n"
+        "1. High-Foot Leg Press: 3 x 12\n"
+        "2. Leg Extensions: 3 x 15\n"
+        "3. Calf Raises: 3 x 15\n"
+        "4. Seated Abduction: 3 x 15\n\n"
+        "Day 2: Hamstring & Glute Focus\n"
+        "1. Romanian Deadlift: 3 x 10\n"
+        "2. Seated Leg Curl: 3 x 12\n"
+        "3. Hip Thrust: 3 x 10\n"
+        "4. Standing Calf Raise: 3 x 15"
+    )
+    mock_client = _mock_groq(split_text)
+    with patch.object(coach_service, "get_client", return_value=mock_client):
+        reply = coach_reply(db_session, test_user_a, "Give me a leg workout split")
+
+    assert reply is not None
+    assert reply.count("Day ") >= 2
+
+
+def test_over_limit_reply_ends_with_food_plan_prompt_and_complete_sentence(db_session, test_user_a, monkeypatch):
+    monkeypatch.setenv("COACH_ENABLED", "true")
+    monkeypatch.setenv("GROQ_API_KEY", "mock_key")
+
+    cutoff_text = (
+        "Day 1 Workout: Leg Press 3x12 with higher foot placement.\n"
+        "Day 2 Workout: Romanian Deadlift 3x10 with controlled tempo.\n"
+        "For dinner you can also try grilling"
+    )
+    mock_client = _mock_groq(cutoff_text, finish_reason="length")
+    with patch.object(coach_service, "get_client", return_value=mock_client):
+        reply = coach_reply(db_session, test_user_a, "Give me a leg workout and food plan")
+
+    assert reply is not None
+    body = reply.replace(f"\n\n{COACH_DISCLAIMER}", "").strip()
+    assert "grilling" not in body
+    assert body.endswith("Reply 'food plan' for the meal plan.")
+
+
+def test_math_asterisk_preserved_as_times_while_stray_asterisks_removed():
+    assert sanitize_coach_text("Formula: 78.0 / (1.80 * 1.80) = 24.0") == "Formula: 78.0 / (1.80 × 1.80) = 24.0"
+    assert sanitize_coach_text("Volume: 3 * 2 = 6 and fats*") == "Volume: 3 × 2 = 6 and fats"
+
+
+def test_disclaimer_appears_only_once_even_when_model_repeats_it(db_session, test_user_a, monkeypatch):
+    monkeypatch.setenv("COACH_ENABLED", "true")
+    monkeypatch.setenv("GROQ_API_KEY", "mock_key")
+
+    model_with_dups = (
+        "Your BMI is 24.0 based on 180 cm and 78 kg.\n\n"
+        "General guidance and estimates, not medical advice. For injuries, symptoms, or medical conditions, see a qualified professional.\n\n"
+        "This estimate is not medical advice."
+    )
+    mock_client = _mock_groq(model_with_dups)
+    with patch.object(coach_service, "get_client", return_value=mock_client):
+        reply = coach_reply(db_session, test_user_a, "What is my BMI?")
+
+    assert reply is not None
+    assert reply.count(COACH_DISCLAIMER) == 1
+    assert reply.lower().count("not medical advice") == 1

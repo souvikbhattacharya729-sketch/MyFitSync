@@ -23,6 +23,8 @@ SYSTEM_PROMPT = (
     "CORE PERSONALIZATION RULES:\n"
     "- Always answer using the athlete's real User profile (age, sex, height, weight, activity level, goal, "
     "daily targets, training experience, and injuries) and their recent 14-day logs + conversation history.\n"
+    "- When targets in the context are labeled 'Targets (set by you)', ALWAYS use those saved target numbers as the primary daily target; "
+    "use formula 'Targets (estimates)' only for any value the user has not set. In any target, calorie, macro, or protein answer, explicitly state which source you used (your saved profile targets vs. estimated from your profile).\n"
     "- Never give vague or generic boilerplate when athlete data is available: reference their real numbers and recent logs.\n"
     "- Never invent workouts, meals, or numbers that are not in the data, and always label calculated numbers as estimates.\n"
     "- Never leak private health or profile numbers across users.\n\n"
@@ -37,22 +39,23 @@ SYSTEM_PROMPT = (
     "that aggravate that area; offer gentle, joint-friendly alternatives instead.\n\n"
     "ANSWER FORMATS BY QUESTION TYPE (keep sections concise and complete):\n"
     "1. Meal / nutrition breakdown: list calories & macros per item (protein, carbs, fat, fiber as estimates), "
-    "compare against the athlete's daily targets (unless withheld), note gaps, and suggest one smart swap or timing tip.\n"
-    "2. Workout plan: tailor to goal, experience, and injuries; include a brief warm-up, specific exercises with "
-    "sets x reps and rest periods, progressive overload rule, and injury modifications.\n"
+    "compare against the athlete's active daily targets (stating whether set by user or estimated, unless withheld), note gaps, and suggest one smart swap or timing tip.\n"
+    "2. Workout plan / workout split: tailor to goal, experience, and injuries. When the athlete asks for a workout split, give a weekly plan with 2 to 3 training days (for example Day 1: Quad focus, Day 2: Hamstring and glute focus, Day 3: Calves and accessories), with 4 to 6 exercises per day showing sets and reps, rest periods, progressive overload rule, and injury modifications (such as avoiding deep knee flexion for knee pain). Always use the athlete's named exercises when they name them.\n"
     "3. Progress check ('How am I doing?'): compare recent 14-day workouts, nutrition, and readiness logs against targets; "
     "highlight concrete wins and one actionable adjustment (or note clearly if logs are sparse).\n"
     "4. Recovery / soreness / sleep: use logged sleep, soreness, resting HR, and recent training load to recommend a clear "
     "action today (train as planned, adjust volume/intensity, or active recovery/rest).\n"
-    "5. Calorie / macro / BMI / TDEE math: show clear step-by-step numbers using profile stats, labeled as estimates.\n"
-    "6. General fitness / exercise technique: concise form cues, common mistakes to avoid, and a practical next step.\n\n"
-    "STYLE, FORMATTING & COMPLETION:\n"
+    "5. Calorie / macro / BMI / TDEE math: show clear step-by-step numbers using profile stats, clearly distinguishing saved profile targets from estimated formula numbers.\n"
+    "6. General fitness / exercise technique: concise setup, movement phases, common mistakes to avoid, and next step.\n\n"
+    "STYLE, FORMATTING, LENGTH & COMPLETION:\n"
+    "- Keep any single reply concise and under about 500 words.\n"
+    "- If a request needs more than 500 words (such as a full workout and a full day of meals), give the first part (the workout plan) completely, then end cleanly with this exact final line: \"Reply 'food plan' for the meal plan.\" Never end mid-sentence or mid-list.\n"
     "- Write in plain sentences with brief 'Why' reasoning and a concrete 'Next step'.\n"
     "- Use **bold** only for important notes: safety warnings, medical referrals, key totals, and the single most important action. Use at most two bold phrases per reply.\n"
     "- For lists, use simple numbered lines ('1.', '2.') or short lines without any bullet symbol.\n"
-    "- Never use the asterisk character in any other way.\n"
+    "- Never use the asterisk character in any other way (use '×' for multiplication).\n"
     "- Never use '#' headings. Use a bold phrase on its own line instead, if a heading is needed.\n"
-    "- Always finish cleanly with complete sentences and sections — shorten detail rather than ending mid-sentence or mid-list.\n\n"
+    "- Do NOT include the general disclaimer sentence yourself; it is appended automatically.\n\n"
     "MENTAL HEALTH & DISORDERED EATING SAFETY:\n"
     "- Decline off-topic non-fitness requests in one polite sentence and offer fitness or nutrition help instead.\n"
     "- If the athlete describes restricting food, purging, bingeing, starving, or compensating for eating, "
@@ -277,7 +280,7 @@ def apply_profile_updates(db: Session, user: User, updates: Dict[str, Any]) -> D
     return applied
 
 
-def _ensure_complete_reply(text: str, finish_reason: Any = None) -> str:
+def _ensure_complete_reply(text: str, finish_reason: Any = None, question: str = "") -> str:
     """
     Ensure the reply never ends mid-sentence or mid-list item.
     If cut off by max_tokens (finish_reason == 'length') or trailing incomplete clause,
@@ -293,26 +296,36 @@ def _ensure_complete_reply(text: str, finish_reason: Any = None) -> str:
     if not was_truncated and cleaned[-1] in terminal_chars:
         return cleaned
 
-    # Check if the last non-empty line is complete (ends in punctuation or short standalone header is excluded)
     if not was_truncated and cleaned[-1].isdigit() and re.search(r"\d+%?$", cleaned):
         return cleaned
 
-    # Find last sentence terminator before any dangling partial sentence
+    result = ""
     last_punct = max(cleaned.rfind("."), cleaned.rfind("!"), cleaned.rfind("?"))
     if last_punct > int(len(cleaned) * 0.45):
         candidate = cleaned[: last_punct + 1].strip()
-        # Avoid trimming inside numbered bullet prefix like "3."
         if candidate and not re.search(r"(?:^|\n)\s*\d+\.$", candidate):
-            return candidate
+            result = candidate
 
-    # Fallback: strip only a visibly incomplete last bullet/line if previous lines exist
-    lines = cleaned.splitlines()
-    if len(lines) > 1 and lines[-1].strip() and lines[-1].strip()[-1] not in terminal_chars:
-        trimmed = "\n".join(lines[:-1]).strip()
-        if trimmed:
-            return trimmed
+    if not result:
+        lines = cleaned.splitlines()
+        if len(lines) > 1 and lines[-1].strip() and lines[-1].strip()[-1] not in terminal_chars:
+            trimmed = "\n".join(lines[:-1]).strip()
+            if trimmed:
+                result = trimmed
 
-    return cleaned if cleaned[-1] in terminal_chars else f"{cleaned}."
+    if not result:
+        result = cleaned if cleaned[-1] in terminal_chars else f"{cleaned}."
+
+    if was_truncated and "reply 'food plan'" not in result.lower():
+        if any(w in f"{question} {result}".lower() for w in ("food", "meal", "eat", "nutrition", "workout", "plan", "split")):
+            result = f"{result.rstrip()}\n\nReply 'food plan' for the meal plan."
+
+    return result
+
+
+def _is_disclaimer_line(line: str) -> bool:
+    s = line.strip()
+    return s.startswith("General guidance and estimates") or "not medical advice" in s.lower()
 
 
 def _sanitize_body_text(body: str) -> str:
@@ -340,6 +353,9 @@ def _sanitize_body_text(body: str) -> str:
         return inner
 
     joined = re.sub(r"\*\*((?:(?!\*\*)[^\n])+?)\*\*", _replace_bold, joined)
+    # Keep multiplication '*' between numbers or number and letter as '×'
+    joined = re.sub(r"(?<=\d)\s*\*\s*(?=[0-9A-Za-z])", " × ", joined)
+    joined = re.sub(r"(?<=[A-Za-z])\s*\*\s*(?=\d)", " × ", joined)
     # Remove any other stray '*' characters (e.g. 'fats*', leftover italic markers)
     joined = joined.replace("*", "")
 
@@ -354,27 +370,23 @@ def sanitize_coach_text(text: str) -> str:
     Sanitize coach output before saving or returning:
     - Keep up to 2 single-line **bold** phrases under 80 chars.
     - Convert lines starting with '* ' or '- ' into '• '.
+    - Convert multiplication '*' between digits/alphanumerics to '×'.
     - Remove leading '#' heading symbols and any stray '*' characters.
-    - Preserve the disclaimer line verbatim.
+    - Deduplicate and preserve the disclaimer line once.
     """
     if not text:
         return ""
 
-    disclaimer_prefix = "General guidance and estimates"
     lines = text.splitlines()
-    disclaimer_indices = [i for i, ln in enumerate(lines) if ln.strip().startswith(disclaimer_prefix)]
+    has_disclaimer = any(_is_disclaimer_line(ln) for ln in lines)
+    body_lines = [ln for ln in lines if not _is_disclaimer_line(ln)]
+    body_part = "\n".join(body_lines).strip()
 
-    if not disclaimer_indices:
-        return _sanitize_body_text(text)
+    sanitized_body = _sanitize_body_text(body_part).strip() if body_part else ""
 
-    first_disc = disclaimer_indices[0]
-    body_part = "\n".join(lines[:first_disc]).rstrip()
-    disc_part = "\n".join(lines[first_disc:])
-
-    if not body_part:
-        return disc_part
-    sanitized_body = _sanitize_body_text(body_part).rstrip()
-    return f"{sanitized_body}\n\n{disc_part}" if sanitized_body else disc_part
+    if has_disclaimer:
+        return f"{sanitized_body}\n\n{COACH_DISCLAIMER}" if sanitized_body else COACH_DISCLAIMER
+    return sanitized_body
 
 
 def build_context(db: Session, user: User, include_targets: bool = True) -> str:
@@ -387,13 +399,41 @@ def build_context(db: Session, user: User, include_targets: bool = True) -> str:
     cutoff_date = date.today() - timedelta(days=14)
     withhold_calories = getattr(user, "hide_calorie_targets", False) or not include_targets
 
-    # 1. Targets
+    # 1. Targets (prefer user-saved targets first, fill missing with calculate_user_targets)
     target_lines: List[str] = []
     if withhold_calories:
         target_lines.append("Targets: withheld")
     else:
         calc = calculate_user_targets(user)
-        if calc["profile_complete"]:
+        custom_p = getattr(user, "target_protein_g", None)
+        custom_c = getattr(user, "target_carbs_g", None)
+        custom_f = getattr(user, "target_fat_g", None)
+        has_custom_macros = any(v is not None for v in (custom_p, custom_c, custom_f))
+        raw_cal = getattr(user, "target_calories", None)
+        has_custom_cal = raw_cal is not None and (raw_cal != 2500 or has_custom_macros)
+
+        if has_custom_cal or has_custom_macros:
+            m = calc["macros"] if calc["profile_complete"] else {}
+            parts: List[str] = []
+            if has_custom_cal:
+                parts.append(f"Daily Target: {raw_cal} kcal (set by you)")
+            elif calc["profile_complete"]:
+                parts.append(f"Daily Target: {calc['calorie_target']} kcal (estimated)")
+
+            for label, custom_val, est_key in (
+                ("Protein", custom_p, "protein_g"),
+                ("Carbs", custom_c, "carbs_g"),
+                ("Fat", custom_f, "fat_g"),
+            ):
+                if custom_val is not None:
+                    parts.append(f"{label}: {custom_val}g (set by you)")
+                elif est_key in m:
+                    parts.append(f"{label}: {m[est_key]}g (estimated)")
+
+            target_lines.append(f"Targets (set by you): {', '.join(parts)}")
+            if calc["profile_complete"]:
+                target_lines.append(f"Targets (estimates): BMR: {calc['bmr']} kcal, TDEE: {calc['tdee']} kcal")
+        elif calc["profile_complete"]:
             m = calc["macros"]
             target_lines.append(
                 f"Targets (estimates): BMR: {calc['bmr']} kcal, TDEE: {calc['tdee']} kcal, "
@@ -402,13 +442,7 @@ def build_context(db: Session, user: User, include_targets: bool = True) -> str:
             )
         else:
             missing_str = ", ".join(calc["missing_fields"])
-            custom_macros = []
-            if getattr(user, "target_calories", None) and not calc["profile_complete"]:
-                custom_macros.append(f"Configured calorie baseline: {user.target_calories} kcal")
-            if getattr(user, "target_protein_g", None) is not None:
-                custom_macros.append(f"Protein target: {user.target_protein_g}g")
-            extra_note = f" [{', '.join(custom_macros)}]" if custom_macros else ""
-            target_lines.append(f"Targets: Profile incomplete (missing: {missing_str}){extra_note}")
+            target_lines.append(f"Targets: Profile incomplete (missing: {missing_str})")
 
     # 2. Workouts (last 14 days, max 50, newest first)
     workouts = (
@@ -532,7 +566,7 @@ def answer(
     choice = response.choices[0]
     raw_content = choice.message.content or ""
     finish_reason = getattr(choice, "finish_reason", None)
-    return _ensure_complete_reply(raw_content, finish_reason=finish_reason)
+    return _ensure_complete_reply(raw_content, finish_reason=finish_reason, question=question)
 
 
 def _increment_usage(db: Session, user_id: str, used_on: date) -> None:
@@ -641,8 +675,9 @@ def coach_reply_with_meta(
         logger.exception("AI Coach model call failed for user_id=%s", user.user_id)
         return None, applied_updates
 
-    # 7. On success, sanitize body text and append disclaimer verbatim on a new line:
-    reply_text = sanitize_coach_text(reply_text.strip())
-    if reply_text:
-        return sanitize_coach_text(f"{reply_text}\n\n{COACH_DISCLAIMER}"), applied_updates
+    # 7. On success, strip any model-emitted disclaimer lines, sanitize body, and append COACH_DISCLAIMER once:
+    cleaned_lines = [ln for ln in (reply_text or "").splitlines() if not _is_disclaimer_line(ln)]
+    sanitized_body = sanitize_coach_text("\n".join(cleaned_lines).strip()).strip()
+    if sanitized_body:
+        return f"{sanitized_body}\n\n{COACH_DISCLAIMER}", applied_updates
     return COACH_DISCLAIMER, applied_updates
