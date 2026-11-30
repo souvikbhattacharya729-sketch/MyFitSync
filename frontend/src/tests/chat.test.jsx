@@ -55,6 +55,32 @@ describe('Chat Components & Page', () => {
       expect(screen.getByText(/100 kg/)).toBeInTheDocument();
       expect(screen.getByText(/@RPE 8/)).toBeInTheDocument();
     });
+
+    it('renders bold notes inside <strong>, bullets as list items, and zero raw * or # characters', () => {
+      const { container } = render(
+        <ChatMessage
+          message={{
+            id: 'fmt-1',
+            sender: 'assistant',
+            reply:
+              '**Important:** rest 2 days\n\n• Greek yogurt: 140 kcal\n• Oats: 150 kcal\n\n1. Drink water\n\nGeneral guidance and estimates, not medical advice. For injuries, symptoms, or medical conditions, see a qualified professional.',
+          }}
+        />
+      );
+
+      const strongEl = screen.getByText('Important:').closest('strong');
+      expect(strongEl).not.toBeNull();
+      expect(strongEl.tagName).toBe('STRONG');
+
+      const items = screen.getAllByRole('listitem');
+      expect(items.length).toBeGreaterThanOrEqual(3);
+      expect(items[0]).toHaveTextContent('Greek yogurt: 140 kcal');
+      expect(items[1]).toHaveTextContent('Oats: 150 kcal');
+      expect(items[2]).toHaveTextContent('Drink water');
+
+      expect(container.textContent).not.toContain('*');
+      expect(container.textContent).not.toContain('#');
+    });
   });
 
   describe('ClarificationChips Component', () => {

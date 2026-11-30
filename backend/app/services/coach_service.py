@@ -46,8 +46,12 @@ SYSTEM_PROMPT = (
     "action today (train as planned, adjust volume/intensity, or active recovery/rest).\n"
     "5. Calorie / macro / BMI / TDEE math: show clear step-by-step numbers using profile stats, labeled as estimates.\n"
     "6. General fitness / exercise technique: concise form cues, common mistakes to avoid, and a practical next step.\n\n"
-    "STYLE & COMPLETION:\n"
-    "- Be concise, structured with scannable headings or short bullets, include brief 'Why' reasoning and a concrete 'Next step'.\n"
+    "STYLE, FORMATTING & COMPLETION:\n"
+    "- Write in plain sentences with brief 'Why' reasoning and a concrete 'Next step'.\n"
+    "- Use **bold** only for important notes: safety warnings, medical referrals, key totals, and the single most important action. Use at most two bold phrases per reply.\n"
+    "- For lists, use simple numbered lines ('1.', '2.') or short lines without any bullet symbol.\n"
+    "- Never use the asterisk character in any other way.\n"
+    "- Never use '#' headings. Use a bold phrase on its own line instead, if a heading is needed.\n"
     "- Always finish cleanly with complete sentences and sections — shorten detail rather than ending mid-sentence or mid-list.\n\n"
     "MENTAL HEALTH & DISORDERED EATING SAFETY:\n"
     "- Decline off-topic non-fitness requests in one polite sentence and offer fitness or nutrition help instead.\n"
@@ -309,6 +313,68 @@ def _ensure_complete_reply(text: str, finish_reason: Any = None) -> str:
             return trimmed
 
     return cleaned if cleaned[-1] in terminal_chars else f"{cleaned}."
+
+
+def _sanitize_body_text(body: str) -> str:
+    """Clean markdown symbols from coach body text while keeping up to 2 short **bold** notes."""
+    processed_lines: List[str] = []
+    for raw_line in body.splitlines():
+        line = raw_line.rstrip()
+        # Strip leading markdown heading '#' characters and following spaces
+        line = re.sub(r"^\s*#+\s*", "", line)
+        # Convert leading '* ' or '- ' bullets (not '**bold**') into clean '• ' bullets
+        line = re.sub(r"^\s*(?:\*(?!\*)|-)\s+", "• ", line)
+        processed_lines.append(line)
+
+    joined = "\n".join(processed_lines)
+
+    # Protect up to two short (<80 char) single-line **bold** spans; unwrap extra/long bold pairs
+    kept_bold_spans: List[str] = []
+
+    def _replace_bold(match: re.Match[str]) -> str:
+        inner = match.group(1)
+        if len(kept_bold_spans) < 2 and len(inner) < 80 and inner.strip():
+            token = f"\x00BOLD{len(kept_bold_spans)}\x00"
+            kept_bold_spans.append(f"**{inner}**")
+            return token
+        return inner
+
+    joined = re.sub(r"\*\*((?:(?!\*\*)[^\n])+?)\*\*", _replace_bold, joined)
+    # Remove any other stray '*' characters (e.g. 'fats*', leftover italic markers)
+    joined = joined.replace("*", "")
+
+    for idx, span in enumerate(kept_bold_spans):
+        joined = joined.replace(f"\x00BOLD{idx}\x00", span)
+
+    return joined
+
+
+def sanitize_coach_text(text: str) -> str:
+    """
+    Sanitize coach output before saving or returning:
+    - Keep up to 2 single-line **bold** phrases under 80 chars.
+    - Convert lines starting with '* ' or '- ' into '• '.
+    - Remove leading '#' heading symbols and any stray '*' characters.
+    - Preserve the disclaimer line verbatim.
+    """
+    if not text:
+        return ""
+
+    disclaimer_prefix = "General guidance and estimates"
+    lines = text.splitlines()
+    disclaimer_indices = [i for i, ln in enumerate(lines) if ln.strip().startswith(disclaimer_prefix)]
+
+    if not disclaimer_indices:
+        return _sanitize_body_text(text)
+
+    first_disc = disclaimer_indices[0]
+    body_part = "\n".join(lines[:first_disc]).rstrip()
+    disc_part = "\n".join(lines[first_disc:])
+
+    if not body_part:
+        return disc_part
+    sanitized_body = _sanitize_body_text(body_part).rstrip()
+    return f"{sanitized_body}\n\n{disc_part}" if sanitized_body else disc_part
 
 
 def build_context(db: Session, user: User, include_targets: bool = True) -> str:
@@ -575,8 +641,8 @@ def coach_reply_with_meta(
         logger.exception("AI Coach model call failed for user_id=%s", user.user_id)
         return None, applied_updates
 
-    # 7. On success, append this disclaimer on a new line:
-    reply_text = reply_text.strip()
+    # 7. On success, sanitize body text and append disclaimer verbatim on a new line:
+    reply_text = sanitize_coach_text(reply_text.strip())
     if reply_text:
-        return f"{reply_text}\n\n{COACH_DISCLAIMER}", applied_updates
+        return sanitize_coach_text(f"{reply_text}\n\n{COACH_DISCLAIMER}"), applied_updates
     return COACH_DISCLAIMER, applied_updates

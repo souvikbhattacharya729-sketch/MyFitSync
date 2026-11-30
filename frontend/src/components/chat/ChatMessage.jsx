@@ -2,6 +2,148 @@ import React from 'react';
 import { User, Activity, CheckCircle2, Dumbbell, Utensils, Moon, AlertTriangle } from 'lucide-react';
 import { ClarificationChips } from './ClarificationChips';
 
+function renderInlineBold(text) {
+  if (!text) return null;
+  const nodes = [];
+  let cursor = 0;
+  let keyIdx = 0;
+
+  while (cursor < text.length) {
+    const start = text.indexOf('**', cursor);
+    if (start === -1) {
+      nodes.push(text.slice(cursor));
+      break;
+    }
+    const end = text.indexOf('**', start + 2);
+    if (end === -1) {
+      nodes.push(text.slice(cursor));
+      break;
+    }
+    if (start > cursor) {
+      nodes.push(text.slice(cursor, start));
+    }
+    const boldInner = text.slice(start + 2, end);
+    if (boldInner) {
+      nodes.push(
+        <strong key={`b-${keyIdx++}`} className="font-semibold text-[#1B2F25] dark:text-white">
+          {boldInner}
+        </strong>
+      );
+    } else {
+      nodes.push('****');
+    }
+    cursor = end + 2;
+  }
+
+  return nodes;
+}
+
+function CoachFormattedText({ text }) {
+  const allLines = String(text || '').split(/\r?\n/);
+  const disclaimerIdx = allLines.findIndex((ln) =>
+    ln.trim().startsWith('General guidance and estimates')
+  );
+
+  const bodyLines = disclaimerIdx === -1 ? allLines : allLines.slice(0, disclaimerIdx);
+  const disclaimerText =
+    disclaimerIdx === -1 ? '' : allLines.slice(disclaimerIdx).join(' ').trim();
+
+  const blocks = [];
+  let currentList = null;
+
+  const flushList = () => {
+    if (currentList) {
+      blocks.push(currentList);
+      currentList = null;
+    }
+  };
+
+  bodyLines.forEach((rawLine, idx) => {
+    const line = rawLine.trimEnd();
+    if (!line.trim()) {
+      flushList();
+      blocks.push({ type: 'spacer', key: `sp-${idx}` });
+      return;
+    }
+
+    if (line.startsWith('• ')) {
+      if (!currentList || currentList.type !== 'ul') {
+        flushList();
+        currentList = { type: 'ul', items: [], key: `ul-${idx}` };
+      }
+      currentList.items.push(line.slice(2));
+      return;
+    }
+
+    const numMatch = line.match(/^(\d+)\.\s+(.*)$/);
+    if (numMatch) {
+      if (!currentList || currentList.type !== 'ol') {
+        flushList();
+        currentList = { type: 'ol', items: [], key: `ol-${idx}` };
+      }
+      currentList.items.push({ num: numMatch[1], text: numMatch[2] });
+      return;
+    }
+
+    flushList();
+    blocks.push({ type: 'p', text: line, key: `p-${idx}` });
+  });
+  flushList();
+
+  // Trim trailing spacer before disclaimer
+  while (blocks.length > 0 && blocks[blocks.length - 1].type === 'spacer') {
+    blocks.pop();
+  }
+
+  return (
+    <div className="space-y-1.5">
+      {blocks.map((block) => {
+        if (block.type === 'spacer') {
+          return <div key={block.key} className="h-1.5" aria-hidden="true" />;
+        }
+        if (block.type === 'ul') {
+          return (
+            <ul key={block.key} className="space-y-1.5 my-1">
+              {block.items.map((item, i) => (
+                <li key={i} className="flex items-start gap-2 leading-relaxed">
+                  <span
+                    aria-hidden="true"
+                    className="mt-2 h-1.5 w-1.5 shrink-0 rounded-full bg-[#6BA985]"
+                  />
+                  <span className="min-w-0 flex-1 break-words">{renderInlineBold(item)}</span>
+                </li>
+              ))}
+            </ul>
+          );
+        }
+        if (block.type === 'ol') {
+          return (
+            <ol key={block.key} className="space-y-1.5 my-1">
+              {block.items.map((item, i) => (
+                <li key={i} className="flex items-start gap-2 leading-relaxed">
+                  <span className="shrink-0 font-semibold text-[#6BA985]">{item.num}.</span>
+                  <span className="min-w-0 flex-1 break-words">{renderInlineBold(item.text)}</span>
+                </li>
+              ))}
+            </ol>
+          );
+        }
+        return (
+          <p key={block.key} className="leading-relaxed break-words">
+            {renderInlineBold(block.text)}
+          </p>
+        );
+      })}
+
+      {disclaimerText && (
+        <p className="mt-2 pt-2 border-t border-[#E5EDE7] dark:border-[#243830] text-[11px] leading-snug text-[#77847C] dark:text-[#9CB0A4]">
+          {disclaimerText}
+        </p>
+      )}
+    </div>
+  );
+}
+
 export const ChatMessage = ({ message, onSelectChip }) => {
   const isUser = message.sender === 'user' || message.role === 'user';
   const textContent = message.reply || message.text || message.content || '';
@@ -37,7 +179,7 @@ export const ChatMessage = ({ message, onSelectChip }) => {
         </div>
 
         <div className="flex min-w-0 flex-col gap-2 rounded-2xl rounded-tl-sm border border-[#E5EDE7] dark:border-[#243830] bg-white dark:bg-[#16221D] p-3.5 text-sm text-[#263D32] dark:text-[#E7F0EA] shadow-sm break-words">
-          <p className="leading-relaxed whitespace-pre-wrap break-words">{textContent}</p>
+          <CoachFormattedText text={textContent} />
 
           {/* Warnings Banner */}
           {warnings.length > 0 && (
