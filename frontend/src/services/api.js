@@ -224,6 +224,26 @@ class ApiClient {
     });
   }
 
+  // --- Foods Search & Custom Foods ---
+  async searchFoods(query) {
+    return this.request(`/foods/search?q=${encodeURIComponent(query)}`, { method: 'GET' });
+  }
+
+  async getCustomFoods() {
+    return this.request('/foods/custom', { method: 'GET' });
+  }
+
+  async createCustomFood(foodData) {
+    return this.request('/foods/custom', {
+      method: 'POST',
+      body: JSON.stringify(foodData),
+    });
+  }
+
+  async deleteCustomFood(id) {
+    return this.request(`/foods/custom/${id}`, { method: 'DELETE' });
+  }
+
   // --- Targets & Energy Expenditure ---
   async getTargets() {
     return this.request('/targets', { method: 'GET' });

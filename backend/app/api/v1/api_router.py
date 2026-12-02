@@ -5,6 +5,7 @@ from app.api.v1.endpoints import (
     auth,
     chat,
     dashboard,
+    foods,
     health,
     nutrition,
     readiness,
@@ -20,6 +21,7 @@ api_router.include_router(dashboard.router, prefix="/dashboard", tags=["dashboar
 api_router.include_router(targets.router, prefix="/targets", tags=["targets"])
 api_router.include_router(workouts.router, prefix="/workouts", tags=["workouts"])
 api_router.include_router(nutrition.router, prefix="/nutrition", tags=["nutrition"])
+api_router.include_router(foods.router, prefix="/foods", tags=["foods"])
 api_router.include_router(readiness.router, prefix="/readiness", tags=["readiness"])
 api_router.include_router(analytics.router, prefix="/analytics", tags=["analytics"])
 api_router.include_router(health.router, tags=["ops"])

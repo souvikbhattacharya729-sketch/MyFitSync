@@ -1,8 +1,18 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { X, Utensils, Sparkles, Check } from 'lucide-react';
+import { X, Utensils, Sparkles, Check, Plus, WifiOff, Loader2 } from 'lucide-react';
 import { estimateFoodMacros, searchFoodSuggestions, POPULAR_FOODS } from '../../data/foodDatabase';
+import { api } from '../../services/api';
 
 const UNIT_OPTIONS = ['pcs', 'grms', 'oz', 'cups', 'scoops', 'tbsp', 'ml'];
+
+const SOURCE_LABELS = {
+  user: 'Your food',
+  usda: 'USDA',
+  off: 'Open Food Facts',
+};
+
+// Session-only memory for user-entered grams per unit when a food has no serving_g
+const sessionGramsPerUnit = {};
 
 export const NutritionModal = ({ isOpen, onClose, onSave, entry = null }) => {
   const [mealTitle, setMealTitle] = useState('');
@@ -15,11 +25,29 @@ export const NutritionModal = ({ isOpen, onClose, onSave, entry = null }) => {
   const [eatenOn, setEatenOn] = useState(new Date().toISOString().split('T')[0]);
   const [error, setError] = useState(null);
 
-  // Suggestions and AI indicator
+  // Search & selected food state
   const [suggestions, setSuggestions] = useState([]);
   const [showSuggestions, setShowSuggestions] = useState(false);
+  const [isSearching, setIsSearching] = useState(false);
+  const [isOfflineList, setIsOfflineList] = useState(false);
+  const [searchError, setSearchError] = useState(null);
+  const [selectedFood, setSelectedFood] = useState(null);
+  const [gramsPerUnitInput, setGramsPerUnitInput] = useState('');
   const [autoFilledInfo, setAutoFilledInfo] = useState(null);
+  const suppressSearchRef = useRef(false);
   const suggestionsRef = useRef(null);
+
+  // Custom food subform state
+  const [showCustomForm, setShowCustomForm] = useState(false);
+  const [customName, setCustomName] = useState('');
+  const [customBrand, setCustomBrand] = useState('');
+  const [customKcal, setCustomKcal] = useState('');
+  const [customProtein, setCustomProtein] = useState('');
+  const [customCarbs, setCustomCarbs] = useState('');
+  const [customFat, setCustomFat] = useState('');
+  const [customServingG, setCustomServingG] = useState('');
+  const [customSaving, setCustomSaving] = useState(false);
+  const [customError, setCustomError] = useState(null);
 
   useEffect(() => {
     if (entry) {
@@ -31,6 +59,7 @@ export const NutritionModal = ({ isOpen, onClose, onSave, entry = null }) => {
       setEatenOn(entry.eaten_on);
       setQuantity('1');
       setUnit('pcs');
+      setSelectedFood(null);
       setAutoFilledInfo(null);
     } else {
       setMealTitle('');
@@ -41,8 +70,16 @@ export const NutritionModal = ({ isOpen, onClose, onSave, entry = null }) => {
       setQuantity('1');
       setUnit('pcs');
       setEatenOn(new Date().toISOString().split('T')[0]);
+      setSelectedFood(null);
       setAutoFilledInfo(null);
     }
+    setSuggestions([]);
+    setShowSuggestions(false);
+    setIsOfflineList(false);
+    setSearchError(null);
+    setGramsPerUnitInput('');
+    setShowCustomForm(false);
+    setCustomError(null);
     setError(null);
   }, [entry, isOpen]);
 
@@ -57,13 +94,119 @@ export const NutritionModal = ({ isOpen, onClose, onSave, entry = null }) => {
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
-  // Recalculate macros automatically whenever mealTitle, quantity, or unit changes
-  const tryAutoCalculate = (title, qty, chosenUnit) => {
-    if (!title || title.trim().length < 2) {
+  // Debounced (300 ms) search to GET /foods/search?q=...
+  useEffect(() => {
+    if (!isOpen) return;
+    if (suppressSearchRef.current) {
+      suppressSearchRef.current = false;
+      return;
+    }
+
+    const trimmed = mealTitle.trim();
+    if (trimmed.length < 2) {
+      setSuggestions([]);
+      setShowSuggestions(false);
+      setIsOfflineList(false);
+      setSearchError(null);
+      setIsSearching(false);
+      return;
+    }
+
+    const timer = setTimeout(async () => {
+      setIsSearching(true);
+      setSearchError(null);
+      try {
+        const data = await api.searchFoods(trimmed);
+        const results = data?.results || [];
+        if (results.length === 0 && data?.warnings?.length > 0) {
+          const offlineMatches = searchFoodSuggestions(trimmed).map((f) => ({
+            ...f,
+            isOfflineFallback: true,
+          }));
+          setSuggestions(offlineMatches);
+          setIsOfflineList(true);
+          setShowSuggestions(offlineMatches.length > 0);
+          if (offlineMatches.length === 0) {
+            setSearchError("Couldn't search foods right now. Try again in a moment, or add it as a custom food.");
+          }
+        } else {
+          setSuggestions(results);
+          setIsOfflineList(false);
+          setShowSuggestions(results.length > 0);
+          setSearchError(null);
+        }
+      } catch {
+        // Fall back to local offline food database
+        const offlineMatches = searchFoodSuggestions(trimmed).map((f) => ({
+          ...f,
+          isOfflineFallback: true,
+        }));
+        setSuggestions(offlineMatches);
+        setIsOfflineList(true);
+        setShowSuggestions(offlineMatches.length > 0);
+        if (offlineMatches.length === 0) {
+          setSearchError("Couldn't search foods right now. Try again in a moment, or add it as a custom food.");
+        } else {
+          setSearchError(null);
+        }
+      } finally {
+        setIsSearching(false);
+      }
+    }, 300);
+
+    return () => clearTimeout(timer);
+  }, [mealTitle, isOpen]);
+
+  const getGramsForUnit = (qtyVal, activeUnit, food, customGpu) => {
+    const q = parseFloat(qtyVal);
+    if (Number.isNaN(q) || q <= 0) return null;
+    if (activeUnit === 'grms') return q * 1;
+    if (activeUnit === 'oz') return q * 28.35;
+
+    if (food?.serving_g && food.serving_g > 0) {
+      return q * food.serving_g;
+    }
+    const parsedGpu = parseFloat(customGpu);
+    if (!Number.isNaN(parsedGpu) && parsedGpu > 0) {
+      return q * parsedGpu;
+    }
+    return null;
+  };
+
+  const applyFoodCalculation = (food, qtyVal, activeUnit, customGpu) => {
+    if (!food) return;
+
+    if (food.isOfflineFallback) {
+      const estimated = estimateFoodMacros(food.name, qtyVal, activeUnit);
+      if (estimated) {
+        setCalories(String(estimated.calories));
+        setProteinG(String(estimated.protein_g));
+        setCarbsG(String(estimated.carbs_g));
+        setFatG(String(estimated.fat_g));
+        setAutoFilledInfo({ foodName: food.name, quantity: qtyVal, unit: activeUnit });
+      }
+      return;
+    }
+
+    const grams = getGramsForUnit(qtyVal, activeUnit, food, customGpu);
+    if (grams === null) {
       setAutoFilledInfo(null);
       return;
     }
 
+    const factor = grams / 100.0;
+    setCalories(String(Math.round(food.kcal_100g * factor * 10) / 10));
+    setProteinG(String(Math.round(food.protein_100g * factor * 10) / 10));
+    setCarbsG(String(Math.round(food.carbs_100g * factor * 10) / 10));
+    setFatG(String(Math.round(food.fat_100g * factor * 10) / 10));
+    setAutoFilledInfo({ foodName: food.name, quantity: qtyVal, unit: activeUnit });
+  };
+
+  const tryOfflineEstimate = (title, qty, chosenUnit) => {
+    if (!title || title.trim().length < 2) {
+      setAutoFilledInfo(null);
+      return;
+    }
     const estimated = estimateFoodMacros(title, qty, chosenUnit);
     if (estimated) {
       setCalories(String(estimated.calories));
@@ -75,9 +218,6 @@ export const NutritionModal = ({ isOpen, onClose, onSave, entry = null }) => {
         quantity: estimated.quantity,
         unit: estimated.activeUnit,
       });
-      if (!chosenUnit && estimated.defaultUnit) {
-        setUnit(estimated.defaultUnit);
-      }
     } else {
       setAutoFilledInfo(null);
     }
@@ -85,38 +225,124 @@ export const NutritionModal = ({ isOpen, onClose, onSave, entry = null }) => {
 
   const handleTitleChange = (val) => {
     setMealTitle(val);
-    if (val.trim().length >= 2) {
-      const matches = searchFoodSuggestions(val);
-      setSuggestions(matches);
-      setShowSuggestions(matches.length > 0);
-    } else {
-      setSuggestions([]);
-      setShowSuggestions(false);
+    setSelectedFood(null);
+    setSearchError(null);
+    if (!selectedFood) {
+      tryOfflineEstimate(val, quantity, unit);
     }
-    tryAutoCalculate(val, quantity, unit);
   };
 
   const handleSelectSuggestion = (food) => {
+    suppressSearchRef.current = true;
     setMealTitle(food.name);
+    setSelectedFood(food);
     setShowSuggestions(false);
-    const targetUnit = food.defaultUnit || unit;
+    setSearchError(null);
+
+    if (food.isOfflineFallback) {
+      const targetUnit = food.defaultUnit || unit;
+      const defaultQty = targetUnit === 'grms' ? '100' : '1';
+      setQuantity(defaultQty);
+      setUnit(targetUnit);
+      applyFoodCalculation(food, defaultQty, targetUnit, '');
+      return;
+    }
+
+    const targetUnit = food.serving_g ? 'pcs' : 'grms';
     const defaultQty = targetUnit === 'grms' ? '100' : '1';
+    const cachedGpu = sessionGramsPerUnit[targetUnit] ? String(sessionGramsPerUnit[targetUnit]) : '';
     setQuantity(defaultQty);
     setUnit(targetUnit);
-    tryAutoCalculate(food.name, defaultQty, targetUnit);
+    setGramsPerUnitInput(cachedGpu);
+    applyFoodCalculation(food, defaultQty, targetUnit, cachedGpu);
   };
 
   const handleQuantityChange = (newQty) => {
     setQuantity(newQty);
-    tryAutoCalculate(mealTitle, newQty, unit);
+    if (selectedFood) {
+      applyFoodCalculation(selectedFood, newQty, unit, gramsPerUnitInput);
+    } else {
+      tryOfflineEstimate(mealTitle, newQty, unit);
+    }
   };
 
   const handleUnitChange = (newUnit) => {
     setUnit(newUnit);
-    tryAutoCalculate(mealTitle, quantity, newUnit);
+    const cachedGpu = sessionGramsPerUnit[newUnit] ? String(sessionGramsPerUnit[newUnit]) : '';
+    setGramsPerUnitInput(cachedGpu);
+    if (selectedFood) {
+      applyFoodCalculation(selectedFood, quantity, newUnit, cachedGpu);
+    } else {
+      tryOfflineEstimate(mealTitle, quantity, newUnit);
+    }
+  };
+
+  const handleGramsPerUnitChange = (val) => {
+    setGramsPerUnitInput(val);
+    const parsed = parseFloat(val);
+    if (!Number.isNaN(parsed) && parsed > 0) {
+      sessionGramsPerUnit[unit] = parsed;
+    }
+    if (selectedFood) {
+      applyFoodCalculation(selectedFood, quantity, unit, val);
+    }
+  };
+
+  const handleCreateCustomFood = async () => {
+    setCustomError(null);
+    const p = parseFloat(customProtein) || 0;
+    const c = parseFloat(customCarbs) || 0;
+    const f = parseFloat(customFat) || 0;
+    const k = parseFloat(customKcal);
+
+    if (!customName.trim()) {
+      setCustomError('Food name is required.');
+      return;
+    }
+    if (Number.isNaN(k) || k < 0 || k > 1000) {
+      setCustomError('Calories per 100g must be between 0 and 1000.');
+      return;
+    }
+    if (p + c + f > 100) {
+      setCustomError('Protein + carbs + fat cannot exceed 100g per 100g.');
+      return;
+    }
+
+    setCustomSaving(true);
+    try {
+      const created = await api.createCustomFood({
+        name: customName.trim(),
+        brand: customBrand.trim() || null,
+        kcal_100g: k,
+        protein_100g: p,
+        carbs_100g: c,
+        fat_100g: f,
+        serving_g: customServingG ? parseFloat(customServingG) : null,
+      });
+      setShowCustomForm(false);
+      setCustomName('');
+      setCustomBrand('');
+      setCustomKcal('');
+      setCustomProtein('');
+      setCustomCarbs('');
+      setCustomFat('');
+      setCustomServingG('');
+      handleSelectSuggestion(created);
+    } catch (err) {
+      setCustomError(err.message || 'Failed to save custom food.');
+    } finally {
+      setCustomSaving(false);
+    }
   };
 
   if (!isOpen) return null;
+
+  const needsGramsPerUnit =
+    selectedFood &&
+    !selectedFood.isOfflineFallback &&
+    unit !== 'grms' &&
+    unit !== 'oz' &&
+    !(selectedFood.serving_g && selectedFood.serving_g > 0);
 
   const handleSubmit = (e) => {
     e.preventDefault();
@@ -149,8 +375,8 @@ export const NutritionModal = ({ isOpen, onClose, onSave, entry = null }) => {
   const pctF = totalMacroGrams > 0 ? Math.round((numF / totalMacroGrams) * 100) : 0;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-sage-forest/40 backdrop-blur-md p-4">
-      <div className="w-full max-w-lg rounded-2xl border border-sage-border bg-white p-6 shadow-2xl text-sage-forest animate-in fade-in zoom-in-95 duration-150">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-sage-forest/40 backdrop-blur-md p-4 overflow-y-auto">
+      <div className="w-full max-w-lg rounded-2xl border border-sage-border bg-white p-6 shadow-2xl text-sage-forest animate-in fade-in zoom-in-95 duration-150 my-auto">
         {/* Modal Header */}
         <div className="flex items-center justify-between pb-4 border-b border-sage-border">
           <div className="flex items-center gap-3">
@@ -185,11 +411,30 @@ export const NutritionModal = ({ isOpen, onClose, onSave, entry = null }) => {
           <div className="relative" ref={suggestionsRef}>
             <div className="flex items-center justify-between mb-1.5">
               <label className="text-xs font-bold text-sage-forest">Meal Description</label>
-              {autoFilledInfo && (
-                <span className="flex items-center gap-1 text-[11px] font-bold text-sage-action">
-                  <Sparkles className="h-3 w-3" /> Auto-calculated
-                </span>
-              )}
+              <div className="flex items-center gap-2">
+                {isSearching && (
+                  <span className="flex items-center gap-1 text-[11px] text-sage-muted">
+                    <Loader2 className="h-3 w-3 animate-spin" /> Searching...
+                  </span>
+                )}
+                {isOfflineList && (
+                  <span className="flex items-center gap-1 text-[11px] font-semibold text-amber-700 bg-amber-50 px-2 py-0.5 rounded-md border border-amber-200">
+                    <WifiOff className="h-3 w-3" /> Offline list
+                  </span>
+                )}
+                {autoFilledInfo && (
+                  <span className="flex items-center gap-1 text-[11px] font-bold text-sage-action">
+                    <Sparkles className="h-3 w-3" /> Auto-calculated
+                  </span>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setShowCustomForm((prev) => !prev)}
+                  className="flex items-center gap-1 text-[11px] font-bold text-sage-action hover:text-sage-forest bg-sage-mint/60 px-2 py-0.5 rounded-md border border-sage-sage/30 transition-colors"
+                >
+                  <Plus className="h-3 w-3" /> Add custom food
+                </button>
+              </div>
             </div>
             <input
               type="text"
@@ -201,25 +446,145 @@ export const NutritionModal = ({ isOpen, onClose, onSave, entry = null }) => {
               autoFocus
             />
 
-            {/* Quick Autocomplete Dropdown */}
+            {/* Autocomplete Dropdown */}
             {showSuggestions && suggestions.length > 0 && (
-              <div className="absolute left-0 right-0 top-full mt-1 z-20 rounded-xl border border-sage-border bg-white shadow-float overflow-hidden py-1">
-                {suggestions.map((food) => (
+              <div className="absolute left-0 right-0 top-full mt-1 z-20 rounded-xl border border-sage-border bg-white shadow-float overflow-hidden py-1 max-h-64 overflow-y-auto">
+                {suggestions.map((food, idx) => (
                   <button
-                    key={food.id}
+                    key={`${food.source || 'offline'}-${food.source_id || food.id || idx}`}
                     type="button"
                     onClick={() => handleSelectSuggestion(food)}
-                    className="flex items-center justify-between w-full px-3.5 py-2 text-xs text-left text-sage-forest hover:bg-sage-surface transition-colors"
+                    className="flex items-center justify-between w-full px-3.5 py-2 text-xs text-left text-sage-forest hover:bg-sage-surface transition-colors gap-2"
                   >
-                    <span className="font-semibold">{food.name}</span>
-                    <span className="text-[10px] text-sage-muted uppercase tracking-wider bg-sage-surface px-2 py-0.5 rounded-md border border-sage-border/60">
-                      {food.category}
-                    </span>
+                    <div className="min-w-0 flex-1">
+                      <div className="font-semibold truncate">{food.name}</div>
+                      {food.brand && (
+                        <div className="text-[10px] text-sage-muted truncate">{food.brand}</div>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      {food.kcal_100g !== undefined && (
+                        <span className="text-[11px] font-bold text-sage-forest">
+                          {food.kcal_100g} kcal/100g
+                        </span>
+                      )}
+                      <span className="text-[10px] text-sage-muted uppercase tracking-wider bg-sage-surface px-2 py-0.5 rounded-md border border-sage-border/60">
+                        {food.isOfflineFallback ? food.category : SOURCE_LABELS[food.source] || food.source}
+                      </span>
+                    </div>
                   </button>
                 ))}
+                <div className="px-3.5 py-1.5 border-t border-sage-border/60 bg-sage-surface/40 text-[10px] text-sage-muted">
+                  Data from USDA FoodData Central and Open Food Facts. Open Food Facts is community-edited, so check the package label.
+                </div>
+              </div>
+            )}
+
+            {searchError && (
+              <div className="mt-1.5 text-[11px] text-rose-700 font-medium bg-rose-50 border border-rose-200 rounded-lg px-2.5 py-1.5">
+                {searchError}
               </div>
             )}
           </div>
+
+          {/* Add Custom Food Subform */}
+          {showCustomForm && (
+            <div className="rounded-xl border border-sage-sage/40 bg-sage-surface/50 p-3.5 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold text-sage-forest">New Custom Food (per 100g)</span>
+                <button
+                  type="button"
+                  onClick={() => setShowCustomForm(false)}
+                  className="text-[11px] text-sage-muted hover:text-sage-forest"
+                >
+                  Close
+                </button>
+              </div>
+              {customError && (
+                <div className="text-[11px] text-rose-700 font-medium bg-rose-50 border border-rose-200 rounded-lg px-2.5 py-1.5">
+                  {customError}
+                </div>
+              )}
+              <div className="grid grid-cols-2 gap-2">
+                <input
+                  type="text"
+                  placeholder="Food name *"
+                  value={customName}
+                  onChange={(e) => setCustomName(e.target.value)}
+                  className="rounded-lg border border-sage-border bg-white px-2.5 py-1.5 text-xs text-sage-forest"
+                />
+                <input
+                  type="text"
+                  placeholder="Brand (optional)"
+                  value={customBrand}
+                  onChange={(e) => setCustomBrand(e.target.value)}
+                  className="rounded-lg border border-sage-border bg-white px-2.5 py-1.5 text-xs text-sage-forest"
+                />
+              </div>
+              <div className="grid grid-cols-5 gap-2">
+                <input
+                  type="number"
+                  placeholder="Kcal *"
+                  min="0"
+                  max="1000"
+                  step="any"
+                  value={customKcal}
+                  onChange={(e) => setCustomKcal(e.target.value)}
+                  className="rounded-lg border border-sage-border bg-white px-2 py-1.5 text-xs text-sage-forest"
+                />
+                <input
+                  type="number"
+                  placeholder="Prot (g)"
+                  min="0"
+                  max="100"
+                  step="any"
+                  value={customProtein}
+                  onChange={(e) => setCustomProtein(e.target.value)}
+                  className="rounded-lg border border-sage-border bg-white px-2 py-1.5 text-xs text-sage-forest"
+                />
+                <input
+                  type="number"
+                  placeholder="Carbs (g)"
+                  min="0"
+                  max="100"
+                  step="any"
+                  value={customCarbs}
+                  onChange={(e) => setCustomCarbs(e.target.value)}
+                  className="rounded-lg border border-sage-border bg-white px-2 py-1.5 text-xs text-sage-forest"
+                />
+                <input
+                  type="number"
+                  placeholder="Fat (g)"
+                  min="0"
+                  max="100"
+                  step="any"
+                  value={customFat}
+                  onChange={(e) => setCustomFat(e.target.value)}
+                  className="rounded-lg border border-sage-border bg-white px-2 py-1.5 text-xs text-sage-forest"
+                />
+                <input
+                  type="number"
+                  placeholder="Serv (g)"
+                  min="0.1"
+                  max="5000"
+                  step="any"
+                  value={customServingG}
+                  onChange={(e) => setCustomServingG(e.target.value)}
+                  className="rounded-lg border border-sage-border bg-white px-2 py-1.5 text-xs text-sage-forest"
+                />
+              </div>
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  disabled={customSaving}
+                  onClick={handleCreateCustomFood}
+                  className="rounded-lg bg-sage-action hover:bg-sage-forest px-3 py-1.5 text-xs font-bold text-white disabled:opacity-50"
+                >
+                  {customSaving ? 'Saving...' : 'Save & Select'}
+                </button>
+              </div>
+            </div>
+          )}
 
           {/* Quick preset chips */}
           <div className="flex flex-wrap gap-1.5 pt-0.5">
@@ -228,13 +593,14 @@ export const NutritionModal = ({ isOpen, onClose, onSave, entry = null }) => {
                 key={preset}
                 type="button"
                 onClick={() => {
+                  setSelectedFood(null);
                   setMealTitle(preset);
                   const matched = POPULAR_FOODS.find((f) => f.aliases.includes(preset.toLowerCase()));
                   const targetUnit = matched?.defaultUnit || 'pcs';
                   const defaultQty = targetUnit === 'grms' ? '100' : '1';
                   setQuantity(defaultQty);
                   setUnit(targetUnit);
-                  tryAutoCalculate(preset, defaultQty, targetUnit);
+                  tryOfflineEstimate(preset, defaultQty, targetUnit);
                 }}
                 className="text-[11px] font-semibold text-sage-forest bg-sage-surface hover:bg-sage-mint hover:text-sage-action border border-sage-border px-2.5 py-1 rounded-lg transition-all shadow-sm"
               >
@@ -244,8 +610,8 @@ export const NutritionModal = ({ isOpen, onClose, onSave, entry = null }) => {
           </div>
 
           {/* Quantity and Serving Unit Selector */}
-          <div className="rounded-xl border border-sage-border bg-sage-surface/60 p-3">
-            <span className="text-[10px] font-bold text-sage-forest uppercase tracking-wider block mb-2">
+          <div className="rounded-xl border border-sage-border bg-sage-surface/60 p-3 space-y-2.5">
+            <span className="text-[10px] font-bold text-sage-forest uppercase tracking-wider block">
               Serving Metric & Quantity
             </span>
             <div className="grid grid-cols-2 gap-3">
@@ -277,6 +643,23 @@ export const NutritionModal = ({ isOpen, onClose, onSave, entry = null }) => {
                 </select>
               </div>
             </div>
+
+            {needsGramsPerUnit && (
+              <div>
+                <label className="block text-[11px] font-semibold text-sage-forest mb-1">
+                  grams per {unit}
+                </label>
+                <input
+                  type="number"
+                  min="0.1"
+                  step="any"
+                  value={gramsPerUnitInput}
+                  onChange={(e) => handleGramsPerUnitChange(e.target.value)}
+                  placeholder={`Enter grams per ${unit} (e.g. 50)`}
+                  className="w-full rounded-xl border border-sage-border bg-white px-3 py-1.5 text-xs text-sage-forest font-semibold focus:border-sage-action focus:outline-none shadow-sm"
+                />
+              </div>
+            )}
           </div>
 
           {/* Calories and Date */}
@@ -286,7 +669,7 @@ export const NutritionModal = ({ isOpen, onClose, onSave, entry = null }) => {
               <input
                 type="number"
                 min="0"
-                step="1"
+                step="0.1"
                 value={calories}
                 onChange={(e) => setCalories(e.target.value)}
                 placeholder="e.g. 156"

@@ -55,6 +55,12 @@ class Settings(BaseSettings):
     COACH_GLOBAL_DAILY_LIMIT: int = Field(default=1000)
     COACH_CRISIS_MESSAGE: Union[str, None] = None
 
+    # Food Search (USDA FoodData Central & Open Food Facts)
+    USDA_API_KEY: str = Field(default="")
+    FOOD_SEARCH_TIMEOUT_SECONDS: float = Field(default=5.0)
+    FOOD_CONTACT_EMAIL: str = Field(default="")
+    FOOD_SEARCH_LOCAL_MIN_RESULTS: int = Field(default=10)
+
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", case_sensitive=True, extra="ignore")
 
     @field_validator("ALLOWED_ORIGINS", mode="before")

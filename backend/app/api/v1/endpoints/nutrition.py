@@ -139,7 +139,7 @@ def estimate_nutrition(
     qty = req.quantity
     unit = req.unit.lower().strip()
 
-    # Food dictionary with macro profiles
+    # Hardcoded food dictionary with macro profiles (kept as a fallback for offline use)
     food_db: dict[str, dict[str, tuple[float, float, float, float]]] = {
         "boiled egg": {"pcs": (78.0, 6.3, 0.6, 5.3), "grms": (1.55, 0.126, 0.012, 0.106)},
         "egg": {"pcs": (78.0, 6.3, 0.6, 5.3), "grms": (1.55, 0.126, 0.012, 0.106)},

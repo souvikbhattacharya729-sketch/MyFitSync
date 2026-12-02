@@ -28,6 +28,22 @@ TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engin
 
 
 @pytest.fixture(autouse=True)
+def isolate_env_settings(monkeypatch):
+    from app.core.config import settings
+    from app.services import coach_service
+
+    monkeypatch.setenv("COACH_ENABLED", "false")
+    monkeypatch.setattr(settings, "COACH_ENABLED", "false")
+    monkeypatch.setenv("GROQ_API_KEY", "")
+    monkeypatch.setattr(settings, "GROQ_API_KEY", None)
+    monkeypatch.setenv("USDA_API_KEY", "")
+    monkeypatch.setattr(settings, "USDA_API_KEY", "")
+    monkeypatch.setenv("FOOD_CONTACT_EMAIL", "")
+    monkeypatch.setattr(settings, "FOOD_CONTACT_EMAIL", "")
+    monkeypatch.setattr(coach_service, "_client", None)
+
+
+@pytest.fixture(autouse=True)
 def setup_test_db():
     Base.metadata.drop_all(bind=engine_test)
     Base.metadata.create_all(bind=engine_test)
