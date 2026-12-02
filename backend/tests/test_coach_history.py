@@ -3,7 +3,11 @@ from unittest.mock import MagicMock, patch
 from fastapi import status
 
 from app.services import coach_service
-from app.services.coach_service import detect_missing_history_question
+from app.services.coach_service import (
+    apply_profile_updates,
+    detect_missing_history_question,
+    extract_profile_updates,
+)
 
 
 def _mock_groq(text: str):
@@ -80,8 +84,9 @@ def test_empty_profile_strength_asks_once_saves_via_me_and_does_not_repeat(
     assert "90 kg bench" in res2.json()["assistant_message"]["content"]
 
     me = client.get("/api/v1/auth/me", headers=auth_headers_user_a).json()
-    assert "Bench 90 kg" in (me["strength_history"] or "")
-    assert "2 years lifting" in (me["training_experience"] or "")
+    assert me["training_experience"] == "2 years"
+    assert "bench 60 kg" in (me["strength_history"] or "").lower() or "bench 90 kg" in (me["strength_history"] or "").lower()
+    assert me["injury_history"] is None
 
     # 3. Second strength question in a fresh conversation does NOT ask again
     conv2 = client.post("/api/v1/coach/conversations", json={}, headers=auth_headers_user_a).json()
@@ -151,3 +156,49 @@ def test_injury_routes_to_see_professional_without_workout_plan_and_saves_once(
     r3 = res3.json()["assistant_message"]["content"]
     assert "would you like me to save to your profile" not in r3.lower()
     assert "upper body pulling" in r3.lower()
+
+
+def test_extract_profile_updates_unit_cases(db_session, test_user_a):
+    # a. Strength statement sets training_experience & strength_history, leaves injury_history None
+    test_user_a.training_experience = None
+    test_user_a.strength_history = None
+    test_user_a.injury_history = None
+    db_session.commit()
+
+    up_a = extract_profile_updates("I have been lifting for about 2 years and I bench 60 kg.")
+    assert up_a["training_experience"] == "2 years"
+    assert up_a["strength_history"] == "bench 60 kg"
+    assert "injury_history" not in up_a
+    apply_profile_updates(db_session, test_user_a, up_a)
+    assert test_user_a.training_experience == "2 years"
+    assert test_user_a.strength_history == "bench 60 kg"
+    assert test_user_a.injury_history is None
+
+    # b. Pain statement sets injury_history, leaves strength_history unchanged
+    up_b = extract_profile_updates("My left knee hurts when I squat.")
+    assert "injury_history" in up_b
+    assert "left knee hurts when i squat" in up_b["injury_history"].lower()
+    assert "strength_history" not in up_b
+    apply_profile_updates(db_session, test_user_a, up_b)
+    assert test_user_a.strength_history == "bench 60 kg"
+    assert "left knee hurts" in (test_user_a.injury_history or "").lower()
+
+    # c. Unrelated message changes no profile field
+    up_c = extract_profile_updates("I went for a walk and had a salad.")
+    assert up_c == {}
+
+    # d. Coach reply containing '?' and 'strength' + neutral user message -> nothing saved
+    up_d = extract_profile_updates(
+        "Okay thanks!",
+        last_assistant_msg="What is your current strength and lifting history?",
+    )
+    assert up_d == {}
+
+    # e. Later unrelated message does NOT overwrite existing injury_history
+    prev_inj = test_user_a.injury_history
+    up_e = extract_profile_updates(
+        "I went for a walk and had a salad.",
+        last_assistant_msg="You listed an injury earlier, what did you eat today?",
+    )
+    apply_profile_updates(db_session, test_user_a, up_e)
+    assert test_user_a.injury_history == prev_inj

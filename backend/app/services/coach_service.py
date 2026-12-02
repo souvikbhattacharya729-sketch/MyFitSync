@@ -180,17 +180,23 @@ def get_conversation_history(
     return [{"role": row.role, "content": row.content} for row in rows if row.role in ("user", "assistant")]
 
 
+def _split_clauses(text: str) -> List[str]:
+    """Split user text into sentences/clauses cleanly while keeping decimals intact."""
+    parts = re.split(r"(?<=[.!?])\s+|\s*(?:,|;|\band\b)\s+", text.strip())
+    return [p.strip() for p in parts if p and p.strip()]
+
+
 def extract_profile_updates(question: str, last_assistant_msg: str | None = None) -> Dict[str, Any]:
     """
-    Deterministically extract explicit biometric/profile answers provided by the user,
-    especially when responding to a single missing-info question from the coach.
+    Deterministically extract explicit biometric/profile answers strictly from the USER's
+    message (never from the coach's reply text).
     """
+    _ = last_assistant_msg  # Unused: extraction relies strictly on the user's message
     if not question or is_crisis(question) or _mentions(question, RESTRICTION_WORDS):
         return {}
 
     text = question.strip()
     lower = text.lower()
-    prev_lower = (last_assistant_msg or "").lower()
     updates: Dict[str, Any] = {}
 
     # 1. Height extraction (50 - 260 cm)
@@ -212,96 +218,88 @@ def extract_profile_updates(question: str, last_assistant_msg: str | None = None
             val = round((feet * 12 + inches) * 2.54, 1)
             if 50.0 <= val <= 260.0:
                 updates["height_cm"] = val
-    elif "height" in prev_lower and "?" in prev_lower:
-        bare_num = re.fullmatch(r"\s*(\d{2,3}(?:\.\d+)?)\s*", text)
-        if bare_num:
-            val = float(bare_num.group(1))
-            if 50.0 <= val <= 260.0:
-                updates["height_cm"] = round(val, 1)
 
-    # 2. Weight extraction (20 - 400 kg)
-    kg_match = re.search(r"\b(?:i weigh|weight is|my weight is|at)?\s*(\d{2,3}(?:\.\d+)?)\s*kg\b", lower)
-    lb_match = re.search(r"\b(?:i weigh|weight is|my weight is|at)?\s*(\d{2,3}(?:\.\d+)?)\s*(?:lbs?|pounds?)\b", lower)
-    if kg_match and not re.search(r"\b(squat|bench|deadlift|press|row|curl|lift)\b", lower):
+    # 2. Weight extraction (20 - 400 kg) — ignore lift weights (e.g., "bench 60 kg")
+    kg_match = re.search(r"\b(?:i weigh|weight is|my weight is|bodyweight(?: is)?|at)?\s*(\d{2,3}(?:\.\d+)?)\s*kg\b", lower)
+    lb_match = re.search(r"\b(?:i weigh|weight is|my weight is|bodyweight(?: is)?|at)?\s*(\d{2,3}(?:\.\d+)?)\s*(?:lbs?|pounds?)\b", lower)
+    if kg_match and not re.search(r"\b(squat|bench|deadlift|ohp|press|row|curl|lift|lifting)\b", lower):
         val = float(kg_match.group(1))
         if 20.0 <= val <= 400.0:
             updates["bodyweight_kg"] = round(val, 1)
-    elif lb_match:
+    elif lb_match and not re.search(r"\b(squat|bench|deadlift|ohp|press|row|curl|lift|lifting)\b", lower):
         val = round(float(lb_match.group(1)) * 0.453592, 1)
         if 20.0 <= val <= 400.0:
             updates["bodyweight_kg"] = val
-    elif "weight" in prev_lower and "?" in prev_lower:
-        bare_num = re.fullmatch(r"\s*(\d{2,3}(?:\.\d+)?)\s*", text)
-        if bare_num:
-            val = float(bare_num.group(1))
-            if 20.0 <= val <= 400.0:
-                updates["bodyweight_kg"] = round(val, 1)
 
     # 3. Age extraction (10 - 100)
     age_match = re.search(
-        r"\b(?:i am|i'm|age(?: is)?)\s*(\d{2,3})(?:\s*(?:years old|yrs old|y/o))?\b", lower
+        r"\b(?:i am|i'm|age(?:\s+is)?)\s*(\d{2,3})(?:\s*(?:years old|yrs old|y/o))?\b", lower
     )
-    if age_match and ("age" in prev_lower or "years old" in lower or "yrs old" in lower or "y/o" in lower or "age" in lower):
+    if age_match and any(tok in lower for tok in ("years old", "yrs old", "y/o", "age")):
         age_val = int(age_match.group(1))
         if 10 <= age_val <= 100:
             updates["age"] = age_val
-    elif "how old" in prev_lower or ("age" in prev_lower and "?" in prev_lower):
-        bare_age = re.fullmatch(r"\s*(\d{2,3})\s*(?:years old|yrs|yo)?\s*", lower)
-        if bare_age:
-            age_val = int(bare_age.group(1))
-            if 10 <= age_val <= 100:
-                updates["age"] = age_val
 
     # 4. Sex extraction ('male' or 'female')
     sex_explicit = re.search(r"\b(?:sex\s*(?:is|:)|i am a|i'm a)\s*(male|female)\b", lower)
     if sex_explicit:
         updates["sex"] = sex_explicit.group(1)
-    elif "sex" in prev_lower and "?" in prev_lower:
-        bare_sex = re.fullmatch(r"\s*(male|female)\s*", lower)
-        if bare_sex:
-            updates["sex"] = bare_sex.group(1)
 
-    # 5. Injury history extraction
-    asked_injury = ("injur" in prev_lower or "pain history" in prev_lower) and "?" in prev_lower
-    inline_injury = re.search(
-        r"\b(?:my\s+(?:knee|right knee|left knee|back|lower back|shoulder|hip|ankle|wrist|elbow|neck|hamstring|quad|calf|achilles|groin)\s+hurts?.*|"
-        r"i have\s+(?:a\s+)?(?:mild|chronic|sharp|left|right|knee|back|lower back|shoulder|hip|ankle|wrist|elbow|neck)\s+[a-z\s]{0,25}\b(?:pain|tendonitis|strain|sprain)|"
-        r"i injured\s+my\s+(?:knee|back|shoulder|hip|ankle|wrist|elbow|neck|leg|arm|hamstring))",
-        lower,
+    # Clause-level inspection strictly from user message
+    clauses = _split_clauses(text)
+    injury_kw = re.compile(
+        r"\b(?:pain|hurt|hurts|hurting|injured|injury|injuries|sprain|strain|tendon|tendonitis|tendinitis|"
+        r"ache|aches|aching|can't\s+squat|cannot\s+squat|cant\s+squat|limitation|rehab)\b",
+        re.I,
     )
-    if asked_injury:
-        if re.fullmatch(r"\s*(?:no|none|no injuries|healthy|nothing)\s*\.?\s*", lower):
-            updates["injury_history"] = "None reported"
-        else:
-            updates["injury_history"] = text[:1000]
-    elif inline_injury and not re.search(r"\b(?:avoid|avoids|respect|respects|without)\b", lower):
-        updates["injury_history"] = text[:1000]
+    exclusion_kw = re.compile(r"\b(?:avoids?|respects?|without)\b", re.I)
 
-    # 6. Training experience & strength history extraction
+    # 5. Injury history extraction (only pain/injury/limitation clauses, never strength statements)
+    injury_clauses: List[str] = []
+    for clause in clauses:
+        if injury_kw.search(clause) and not exclusion_kw.search(clause):
+            # Require either specific injury cue or anatomical context (avoid generic "no pain/injury")
+            if re.search(r"\b(?:no|not|without|zero)\s+(?:pain|injury|injuries)\b", clause, re.I):
+                continue
+            if re.search(
+                r"\b(?:knee|back|shoulder|hip|ankle|wrist|elbow|neck|leg|arm|hamstring|quad|calf|achilles|groin|"
+                r"sprain|strain|tendon|tendonitis|tendinitis|hurts?|can't\s+squat|cannot\s+squat|cant\s+squat)\b",
+                clause,
+                re.I,
+            ):
+                injury_clauses.append(clause)
+    if injury_clauses:
+        updates["injury_history"] = "; ".join(injury_clauses)[:250]
+
+    # 6. Training experience extraction (explicit years/months of training or level)
     exp_match = re.search(
-        r"\b(\d+\s*(?:years?|yrs?|months?)\s*(?:of\s+)?(?:lifting|training|experience)?|(?:beginner|intermediate|advanced)(?:\s+lifter)?)\b",
+        r"\b(\d+\s*(?:years?|yrs?|months?))(?:\s+(?:of\s+)?(?:lifting|training|working out|experience))?\b",
         lower,
     )
-    if exp_match and any(w in f"{lower} {prev_lower}" for w in ("lift", "train", "experience", "strength", "bench", "squat", "deadlift")):
+    level_match = re.search(r"\b(beginner|intermediate|advanced)(?:\s+lifter)?\b", lower)
+    if exp_match and re.search(r"\b(?:lifting|training|working out|experience|gym|bench|squat|deadlift)\b", lower):
         updates["training_experience"] = exp_match.group(1).strip()[:500]
+    elif level_match and re.search(r"\b(?:lifting|training|lifter|experience|gym)\b", lower):
+        updates["training_experience"] = level_match.group(0).strip()[:500]
 
-    asked_strength = any(k in prev_lower for k in ("strength", "current lifts", "training experience")) and "?" in prev_lower
-    inline_strength = re.search(
-        r"\b(?:bench|squat|deadlift|ohp|overhead press|press|row)\b[^.\n]{0,30}?\b\d+(?:\.\d+)?\s*(?:kg|lbs?)\b|"
-        r"\b\d+(?:\.\d+)?\s*(?:kg|lbs?)\s*(?:bench|squat|deadlift|press)\b",
-        lower,
+    # 7. Strength history extraction (only non-pain lift/training clauses with lift numbers/sets/reps)
+    lift_num_pattern = re.compile(
+        r"\b(?:(?:i\s+)?(?:bench(?:\s+press)?|squat|back squat|front squat|deadlift|ohp|overhead press|press|row)"
+        r"[^,.;\n]{0,30}?\b\d+(?:\.\d+)?\s*(?:kg|lbs?|pounds?|reps?|sets?)|"
+        r"\b\d+(?:\.\d+)?\s*(?:kg|lbs?|pounds?)\s*(?:bench|squat|deadlift|ohp|press|row))\b",
+        re.I,
     )
-    if asked_strength:
-        if re.fullmatch(r"\s*(?:no|none|nothing|just starting)\s*\.?\s*", lower):
-            updates["strength_history"] = "None yet"
-            if "training_experience" not in updates:
-                updates["training_experience"] = "Beginner"
-        else:
-            updates["strength_history"] = text[:1000]
-            if "training_experience" not in updates and exp_match:
-                updates["training_experience"] = exp_match.group(1).strip()[:500]
-    elif inline_strength:
-        updates["strength_history"] = text[:1000]
+    strength_clauses: List[str] = []
+    for clause in clauses:
+        if injury_kw.search(clause):
+            continue
+        m_lift = lift_num_pattern.search(clause)
+        if m_lift:
+            # Save the concise relevant lift phrase (strip leading filler like "I ")
+            phrase = re.sub(r"^(?:i\s+)", "", m_lift.group(0).strip(), flags=re.I)
+            strength_clauses.append(phrase)
+    if strength_clauses:
+        updates["strength_history"] = ", ".join(strength_clauses)[:250]
 
     return updates
 
