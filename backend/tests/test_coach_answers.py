@@ -30,6 +30,7 @@ def _seed_full_profile(user):
     user.activity_level = "moderate"
     user.goal = "gain"
     user.training_experience = "Intermediate, 2 years"
+    user.strength_history = "Squat 110 kg, Bench 80 kg"
     user.injury_history = "left knee tendonitis"
     user.hide_calorie_targets = False
 

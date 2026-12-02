@@ -57,6 +57,8 @@ def test_saved_targets_used_instead_of_calculated_values(db_session, test_user_a
 
 
 def test_leg_split_has_multiple_day_headings(db_session, test_user_a, monkeypatch):
+    test_user_a.training_experience = "2 years"
+    test_user_a.strength_history = "squat 100 kg"
     test_user_a.injury_history = "mild right knee pain"
     db_session.commit()
 
@@ -86,6 +88,11 @@ def test_leg_split_has_multiple_day_headings(db_session, test_user_a, monkeypatc
 
 
 def test_over_limit_reply_ends_with_food_plan_prompt_and_complete_sentence(db_session, test_user_a, monkeypatch):
+    test_user_a.training_experience = "2 years"
+    test_user_a.strength_history = "squat 100 kg"
+    test_user_a.injury_history = "none"
+    db_session.commit()
+
     monkeypatch.setenv("COACH_ENABLED", "true")
     monkeypatch.setenv("GROQ_API_KEY", "mock_key")
 

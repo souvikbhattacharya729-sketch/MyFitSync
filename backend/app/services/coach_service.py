@@ -29,7 +29,10 @@ SYSTEM_PROMPT = (
     "- Never invent workouts, meals, or numbers that are not in the data, and always label calculated numbers as estimates.\n"
     "- Never leak private health or profile numbers across users.\n\n"
     "MISSING INFORMATION RULE:\n"
-    "- If Weight (bodyweight_kg) in the profile is 'Not specified', you MUST ask ONLY one short question for their bodyweight (for example, 'What is your current bodyweight in kg or lbs?') BEFORE giving ANY protein gram number, calorie number, TDEE, or BMI estimate. Never guess or assume a weight.\n"
+    "- When the athlete asks a workout question and Training Experience, Strength History, or Injuries is 'Not specified', ask about all three in one short list before giving any workout plan: (1) training experience, (2) strength or lifts (for example, bench, squat, deadlift, in kg), and (3) current injuries or pain. Do not give any workout plan until at least training experience and injury status are known (if injury status is unknown, ask first).\n"
+    "- Keep the ask-once rule: once a field is saved or already asked in this conversation, do not ask again.\n"
+    "- Ask for Weight (bodyweight_kg) ONLY after those three history fields are addressed, OR when the user's question is about protein, calories, TDEE, or BMI.\n"
+    "- If Weight (bodyweight_kg) in the profile is 'Not specified' and the question asks about protein, calories, TDEE, or BMI, you MUST ask ONLY one short question for their bodyweight (for example, 'What is your current bodyweight in kg or lbs?') BEFORE giving ANY protein gram number, calorie number, TDEE, or BMI estimate. Never guess or assume a weight.\n"
     "- When Weight IS specified even if age, sex, activity, or goal are 'Not specified', give general protein ranges directly from their actual bodyweight without assuming missing demographics or assumed weights.\n"
     "- Only if another specific profile value required for the calculation is missing ('Not specified') — such as height for BMI, or age/sex/activity/goal for TDEE — ask ONE short, focused question for that missing value first. Never guess body numbers.\n\n"
     "INJURY & MEDICAL SAFETY RULES:\n"
@@ -256,11 +259,16 @@ def extract_profile_updates(question: str, last_assistant_msg: str | None = None
 
     # 5. Injury history extraction (only pain/injury/limitation clauses, never strength statements)
     injury_clauses: List[str] = []
+    no_injury_reported = False
+    no_injury_pattern = re.compile(
+        r"\b(?:(?:no|not|without|zero)\s+(?:current\s+)?(?:pain|injur(?:y|ies))|(?:injury|pain)[-\s]free)\b",
+        re.I,
+    )
     for clause in clauses:
+        if no_injury_pattern.search(clause):
+            no_injury_reported = True
+            continue
         if injury_kw.search(clause) and not exclusion_kw.search(clause):
-            # Require either specific injury cue or anatomical context (avoid generic "no pain/injury")
-            if re.search(r"\b(?:no|not|without|zero)\s+(?:pain|injury|injuries)\b", clause, re.I):
-                continue
             if re.search(
                 r"\b(?:knee|back|shoulder|hip|ankle|wrist|elbow|neck|leg|arm|hamstring|quad|calf|achilles|groin|"
                 r"sprain|strain|tendon|tendonitis|tendinitis|hurts?|can't\s+squat|cannot\s+squat|cant\s+squat)\b",
@@ -270,6 +278,8 @@ def extract_profile_updates(question: str, last_assistant_msg: str | None = None
                 injury_clauses.append(clause)
     if injury_clauses:
         updates["injury_history"] = "; ".join(injury_clauses)[:250]
+    elif no_injury_reported:
+        updates["injury_history"] = "none"
 
     # 6. Training experience extraction (explicit years/months of training or level)
     exp_match = re.search(
@@ -308,10 +318,23 @@ def _is_injury_mention(text: str) -> bool:
     low = (text or "").lower()
     if re.search(r"\b(?:avoids?|respects?)\b", low) and "hurts" not in low and "pain when" not in low:
         return False
+    if re.search(r"\bi have\s+(?:no|zero)\s+(?:current\s+)?(?:pain|injur(?:y|ies))\b", low):
+        return False
     return bool(
         re.search(
             r"\b(?:my\s+[a-z]+(?:\s+[a-z]+)?\s+hurts?|i have\s+(?:a\s+)?[a-z\s]{0,40}\b(?:pain|injury|tendonitis|strain|sprain)|"
             r"i injured|i hurt my|pain when|sharp pain)\b",
+            low,
+        )
+    )
+
+
+def _is_workout_question(text: str) -> bool:
+    low = (text or "").lower()
+    return bool(
+        re.search(
+            r"\b(?:workouts?|workout\s+plan|workout\s+routine|workout\s+split|training\s+plan|training\s+routine|"
+            r"weekly\s+plan|gym\s+routine|lifting\s+routine|exercise\s+plan)\b",
             low,
         )
     )
@@ -347,6 +370,15 @@ def detect_missing_history_question(
         and "?" in (m.get("content") or "")
         for m in prior
     )
+    already_asked_workout_history = any(
+        m.get("role") == "assistant"
+        and "?" in (m.get("content") or "")
+        and (
+            "training experience" in (m.get("content") or "").lower()
+            or ("injur" in (m.get("content") or "").lower() and "strength" in (m.get("content") or "").lower())
+        )
+        for m in prior
+    )
 
     if _is_injury_mention(question) and not getattr(user, "injury_history", None) and not already_asked_injury:
         return {
@@ -357,10 +389,29 @@ def detect_missing_history_question(
             ),
         }
 
+    missing_exp = not getattr(user, "training_experience", None)
+    missing_strength = not getattr(user, "strength_history", None)
+    missing_injury = not getattr(user, "injury_history", None)
+
+    if (
+        _is_workout_question(question)
+        and (missing_exp or missing_strength or missing_injury)
+        and not already_asked_workout_history
+    ):
+        return {
+            "field": "workout_history",
+            "question": (
+                "Before I build your workout plan, could you share a few details?\n"
+                "1. Your training experience (for example, beginner or how long you have been lifting).\n"
+                "2. Your current strength or lifts (for example, bench, squat, deadlift, in kg).\n"
+                "3. Any current injuries or pain."
+            ),
+        }
+
     if (
         _is_strength_mention(question)
-        and not getattr(user, "strength_history", None)
-        and not getattr(user, "training_experience", None)
+        and missing_strength
+        and missing_exp
         and not already_asked_strength
     ):
         return {
@@ -583,7 +634,7 @@ def sanitize_coach_text(text: str) -> str:
     return sanitized_body
 
 
-def build_context(db: Session, user: User, include_targets: bool = True) -> str:
+def build_context(db: Session, user: User, include_targets: bool = True, question: str = "") -> str:
     """
     Loads the athlete's full profile and last 14 days for this user only (up to 50 rows per table, newest first),
     formatted as plain text lines.
@@ -598,9 +649,12 @@ def build_context(db: Session, user: User, include_targets: bool = True) -> str:
     if withhold_calories:
         target_lines.append("Targets: withheld")
     elif getattr(user, "bodyweight_kg", None) is None:
-        target_lines.append(
-            "CRITICAL MISSING VALUE: Weight (bodyweight_kg) is Not specified. Ask ONLY for bodyweight in one short question before giving any protein or calorie number. Do NOT assume any weight."
-        )
+        if _needs_bodyweight(question):
+            target_lines.append(
+                "CRITICAL MISSING VALUE: Weight (bodyweight_kg) is Not specified. Ask ONLY for bodyweight in one short question before giving any protein or calorie number. Do NOT assume any weight."
+            )
+        else:
+            target_lines.append("Targets: not calculated (Weight is Not specified)")
     else:
         calc = calculate_user_targets(user)
         custom_p = getattr(user, "target_protein_g", None)
@@ -723,7 +777,7 @@ def build_context(db: Session, user: User, include_targets: bool = True) -> str:
         f"- Goal: {user.goal}" if user.goal else "- Goal: Not specified",
         f"- Training Experience: {training_exp}" if training_exp else "- Training Experience: Not specified",
         f"- Strength History: {strength}" if strength else "- Strength History: Not specified",
-        f"- Injuries: {injuries}" if injuries else "- Injuries: None reported",
+        f"- Injuries: {injuries}" if injuries else "- Injuries: Not specified",
         "\n".join(target_lines),
         "\nWorkouts (last 14 days):",
         "\n".join(workout_lines),
@@ -743,7 +797,7 @@ def answer(
     history: List[Dict[str, str]] | None = None,
 ) -> str:
     include_targets = not _mentions(question, RESTRICTION_WORDS) and not getattr(user, "hide_calorie_targets", False)
-    context = build_context(db, user, include_targets=include_targets)
+    context = build_context(db, user, include_targets=include_targets, question=question)
 
     resolved_history = history if history is not None else get_conversation_history(db, user.user_id, conversation_id)
 

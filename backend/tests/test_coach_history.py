@@ -202,3 +202,139 @@ def test_extract_profile_updates_unit_cases(db_session, test_user_a):
     )
     apply_profile_updates(db_session, test_user_a, up_e)
     assert test_user_a.injury_history == prev_inj
+
+    # f. Explicit "no injuries" sets injury_history to "none" cleanly
+    up_f = extract_profile_updates("I have been lifting 2 years, bench 60 kg, no injuries.")
+    assert up_f["training_experience"] == "2 years"
+    assert up_f["strength_history"] == "bench 60 kg"
+    assert up_f["injury_history"] == "none"
+
+
+def test_new_account_workout_asks_three_history_items_and_no_plan(
+    client, auth_headers_user_a, test_user_a, db_session, monkeypatch
+):
+    monkeypatch.setenv("COACH_ENABLED", "true")
+    monkeypatch.setenv("GROQ_API_KEY", "mock_key")
+
+    test_user_a.bodyweight_kg = None
+    test_user_a.training_experience = None
+    test_user_a.strength_history = None
+    test_user_a.injury_history = None
+    db_session.commit()
+
+    conv = client.post("/api/v1/coach/conversations", json={}, headers=auth_headers_user_a).json()
+    with patch.object(coach_service, "get_client") as mock_get:
+        res = client.post(
+            f"/api/v1/coach/conversations/{conv['id']}/messages",
+            json={"content": "What workout should I do this week?"},
+            headers=auth_headers_user_a,
+        )
+    assert res.status_code == status.HTTP_200_OK
+    reply = res.json()["assistant_message"]["content"]
+    low = reply.lower()
+    assert "training experience" in low
+    assert "strength" in low or "lifts" in low
+    assert "injur" in low or "pain" in low
+    assert "sets" not in low
+    assert "reps" not in low
+    assert "day 1" not in low
+    assert "bodyweight" not in low
+    mock_get.assert_not_called()
+
+
+def test_new_account_protein_asks_bodyweight_without_gram_number(
+    client, auth_headers_user_a, test_user_a, db_session, monkeypatch
+):
+    import re
+
+    monkeypatch.setenv("COACH_ENABLED", "true")
+    monkeypatch.setenv("GROQ_API_KEY", "mock_key")
+
+    test_user_a.bodyweight_kg = None
+    test_user_a.training_experience = None
+    test_user_a.strength_history = None
+    test_user_a.injury_history = None
+    db_session.commit()
+
+    conv = client.post("/api/v1/coach/conversations", json={}, headers=auth_headers_user_a).json()
+    mock_client = _mock_groq("What is your current bodyweight in kg or lbs?")
+    with patch.object(coach_service, "get_client", return_value=mock_client):
+        res = client.post(
+            f"/api/v1/coach/conversations/{conv['id']}/messages",
+            json={"content": "How much protein should I eat?"},
+            headers=auth_headers_user_a,
+        )
+    assert res.status_code == status.HTTP_200_OK
+    reply = res.json()["assistant_message"]["content"]
+    assert "weight" in reply.lower()
+    assert "?" in reply
+    assert not re.search(r"\b\d+(?:\.\d+)?\s*(?:g|grams?)\b", reply, re.I)
+
+
+def test_account_with_history_gets_workout_plan_without_repeating_questions(
+    client, auth_headers_user_a, test_user_a, db_session, monkeypatch
+):
+    monkeypatch.setenv("COACH_ENABLED", "true")
+    monkeypatch.setenv("GROQ_API_KEY", "mock_key")
+
+    test_user_a.training_experience = "2 years"
+    test_user_a.strength_history = "bench 60 kg"
+    test_user_a.injury_history = "none"
+    db_session.commit()
+
+    conv = client.post("/api/v1/coach/conversations", json={}, headers=auth_headers_user_a).json()
+    plan_text = (
+        "Day 1: Upper Body\n"
+        "1. Bench Press: 3 sets x 8 reps\n"
+        "Day 2: Lower Body\n"
+        "1. Goblet Squat: 3 sets x 10 reps"
+    )
+    mock_client = _mock_groq(plan_text)
+    with patch.object(coach_service, "get_client", return_value=mock_client):
+        res = client.post(
+            f"/api/v1/coach/conversations/{conv['id']}/messages",
+            json={"content": "What workout should I do this week?"},
+            headers=auth_headers_user_a,
+        )
+    assert res.status_code == status.HTTP_200_OK
+    reply = res.json()["assistant_message"]["content"]
+    assert "Day 1: Upper Body" in reply
+    assert "Could you share a few details?" not in reply
+
+
+def test_workout_history_not_repeated_when_already_asked_in_conversation(
+    client, auth_headers_user_a, test_user_a, db_session, monkeypatch
+):
+    monkeypatch.setenv("COACH_ENABLED", "true")
+    monkeypatch.setenv("GROQ_API_KEY", "mock_key")
+
+    test_user_a.bodyweight_kg = None
+    test_user_a.training_experience = None
+    test_user_a.strength_history = None
+    test_user_a.injury_history = None
+    db_session.commit()
+
+    conv = client.post("/api/v1/coach/conversations", json={}, headers=auth_headers_user_a).json()
+
+    # First ask triggers the 3-item history checklist
+    with patch.object(coach_service, "get_client") as mock_get:
+        res1 = client.post(
+            f"/api/v1/coach/conversations/{conv['id']}/messages",
+            json={"content": "What workout should I do this week?"},
+            headers=auth_headers_user_a,
+        )
+        assert res1.status_code == status.HTTP_200_OK
+        mock_get.assert_not_called()
+
+    # Second workout message in same conversation must NOT repeat the 3-item checklist
+    mock_client = _mock_groq("Tell me whenever you are ready to share your background.")
+    with patch.object(coach_service, "get_client", return_value=mock_client):
+        res2 = client.post(
+            f"/api/v1/coach/conversations/{conv['id']}/messages",
+            json={"content": "What workout should I do this week?"},
+            headers=auth_headers_user_a,
+        )
+    assert res2.status_code == status.HTTP_200_OK
+    reply2 = res2.json()["assistant_message"]["content"]
+    assert "Your training experience" not in reply2
+    assert "whenever you are ready" in reply2
