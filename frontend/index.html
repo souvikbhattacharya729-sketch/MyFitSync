@@ -7,15 +7,19 @@
     <meta name="description" content="MyFitSync - Your Personal Fitness Intelligence" />
     <title>MyFitSync | Personal Fitness Intelligence</title>
     <script>
-      // Enforce permanent Light Theme before DOM render
-      document.documentElement.classList.remove('dark');
-      document.documentElement.classList.add('light');
       try {
-        localStorage.setItem('myfitsync_theme', 'light');
+        var t = localStorage.getItem('myfitsync_theme');
+        if (t === 'dark') {
+          document.documentElement.classList.remove('light');
+          document.documentElement.classList.add('dark');
+        } else {
+          document.documentElement.classList.remove('dark');
+          document.documentElement.classList.add('light');
+        }
       } catch (e) {}
     </script>
   </head>
-  <body class="bg-[#F6FAF7] text-[#263D32] antialiased selection:bg-[#DCEFE3] selection:text-[#263D32]">
+  <body class="bg-[#F6FAF7] dark:bg-[#0F1714] text-[#263D32] dark:text-[#E7F0EA] antialiased selection:bg-[#DCEFE3] selection:text-[#263D32] dark:selection:bg-[#1E352B] dark:selection:text-[#E7F0EA]">
     <div id="root"></div>
     <script type="module" src="/src/main.jsx"></script>
   </body>

@@ -14,13 +14,16 @@ import {
   Eye,
   Info,
   Sparkles,
-  Sun
+  Sun,
+  Moon
 } from 'lucide-react';
 import { useFitness } from '../context/FitnessContext';
+import { useTheme } from '../context/ThemeContext';
 import { Card3D } from '../components/common/Card3D';
 
 export const Settings = () => {
   const { user, updateProfile, targetsData, loadingTargets } = useFitness();
+  const { theme, toggleTheme } = useTheme();
 
   const [name, setName] = useState('');
   const [bodyweight, setBodyweight] = useState('');
@@ -29,6 +32,8 @@ export const Settings = () => {
   const [sex, setSex] = useState('');
   const [activityLevel, setActivityLevel] = useState('');
   const [goal, setGoal] = useState('');
+  const [trainingExperience, setTrainingExperience] = useState('');
+  const [injuryHistory, setInjuryHistory] = useState('');
   const [hideCalorieTargets, setHideCalorieTargets] = useState(false);
   const [unit, setUnit] = useState('kg');
   const [targetCalories, setTargetCalories] = useState('');
@@ -50,6 +55,8 @@ export const Settings = () => {
       setSex(user.sex || '');
       setActivityLevel(user.activity_level || '');
       setGoal(user.goal || '');
+      setTrainingExperience(user.training_experience || '');
+      setInjuryHistory(user.injury_history || '');
       setHideCalorieTargets(!!user.hide_calorie_targets);
       setTargetCalories(user.target_calories ? user.target_calories.toString() : '');
       setTargetProtein(user.target_protein_g != null ? user.target_protein_g.toString() : '');
@@ -94,6 +101,8 @@ export const Settings = () => {
         sex: sex || null,
         activity_level: activityLevel || null,
         goal: goal || null,
+        training_experience: trainingExperience.trim() || null,
+        injury_history: injuryHistory.trim() || null,
         hide_calorie_targets: hideCalorieTargets,
         target_calories: targetCalories ? parseInt(targetCalories, 10) : undefined,
         target_protein_g: targetProtein !== '' ? parseFloat(targetProtein) : undefined,
@@ -289,8 +298,8 @@ export const Settings = () => {
               <input
                 type="number"
                 step="0.5"
-                min="100"
-                max="250"
+                min="50"
+                max="260"
                 placeholder="e.g. 178"
                 value={heightCm}
                 onChange={(e) => setHeightCm(e.target.value)}
@@ -304,7 +313,7 @@ export const Settings = () => {
               </label>
               <input
                 type="number"
-                min="13"
+                min="10"
                 max="100"
                 placeholder="e.g. 26"
                 value={age}
@@ -375,6 +384,34 @@ export const Settings = () => {
                   <option key={tz} value={tz}>{tz}</option>
                 ))}
               </select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-sage-forest mb-1.5">
+                Training Experience
+              </label>
+              <input
+                type="text"
+                maxLength={500}
+                placeholder="e.g. Beginner, 2 years lifting 4x/week"
+                value={trainingExperience}
+                onChange={(e) => setTrainingExperience(e.target.value)}
+                className="w-full rounded-xl border border-sage-border bg-white px-3.5 py-2.5 text-sm text-sage-forest focus:border-sage-action focus:outline-none focus:ring-1 focus:ring-sage-action shadow-sm font-medium"
+              />
+            </div>
+
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-bold text-sage-forest mb-1.5">
+                Injuries or Limitations
+              </label>
+              <input
+                type="text"
+                maxLength={1000}
+                placeholder="e.g. Mild left knee pain, lower back tightness (leave blank if none)"
+                value={injuryHistory}
+                onChange={(e) => setInjuryHistory(e.target.value)}
+                className="w-full rounded-xl border border-sage-border bg-white px-3.5 py-2.5 text-sm text-sage-forest focus:border-sage-action focus:outline-none focus:ring-1 focus:ring-sage-action shadow-sm font-medium"
+              />
             </div>
           </div>
         </Card3D>
@@ -554,20 +591,39 @@ export const Settings = () => {
           </div>
         </Card3D>
 
-        {/* System Appearance Banner (Fixed Light Theme Only) */}
-        <div className="rounded-2xl border border-sage-border bg-white p-5 shadow-card flex items-center justify-between">
+        {/* System Appearance Toggle */}
+        <div className="rounded-2xl border border-sage-border bg-white dark:bg-[#16221D] p-5 shadow-card flex items-center justify-between gap-4">
           <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-sage-mint text-sage-action border border-sage-sage/20">
-              <Sun className="h-5 w-5" />
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-sage-mint text-sage-action border border-sage-sage/20">
+              {theme === 'dark' ? <Moon className="h-5 w-5" /> : <Sun className="h-5 w-5" />}
             </div>
             <div>
-              <h3 className="text-sm font-bold text-sage-forest">System Theme: Mint & Sage</h3>
-              <p className="text-xs text-sage-muted">Light theme optimized for daylight readability and minimal gym glare.</p>
+              <h3 className="text-sm font-bold text-sage-forest">Dark Mode</h3>
+              <p className="text-xs text-sage-muted">
+                {theme === 'dark'
+                  ? 'Dark theme active across all pages and saved for future sessions.'
+                  : 'Switch between Mint & Sage light theme and dark theme across the app.'}
+              </p>
             </div>
           </div>
-          <span className="text-xs font-bold px-3 py-1.5 rounded-xl bg-sage-mint text-sage-action border border-sage-sage/30">
-            Active Standard
-          </span>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={theme === 'dark'}
+            aria-label="Toggle Dark Mode"
+            onClick={toggleTheme}
+            className={`relative inline-flex h-7 w-12 shrink-0 cursor-pointer items-center rounded-full border transition-colors ${
+              theme === 'dark'
+                ? 'bg-[#6BA985] border-[#6BA985]'
+                : 'bg-[#EDF5EF] border-[#A8D5B5]/60'
+            }`}
+          >
+            <span
+              className={`inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform ${
+                theme === 'dark' ? 'translate-x-6' : 'translate-x-1'
+              }`}
+            />
+          </button>
         </div>
 
         {/* Save Actions */}

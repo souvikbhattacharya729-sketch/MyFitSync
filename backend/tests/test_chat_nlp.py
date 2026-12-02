@@ -1,4 +1,4 @@
-from datetime import date, timedelta
+from datetime import date
 
 from app.services.nlp_parser import DeterministicNLPParser
 
@@ -155,12 +155,22 @@ def test_nlp_out_of_range_rejections():
     assert "out of the valid 1.0–10.0 range" in res_rpe.clarifications[0].question
 
 
-def test_nlp_date_resolutions():
-    parser = DeterministicNLPParser()
-    today = date.today()
+def test_nlp_date_resolutions(monkeypatch):
+    from datetime import UTC
+    from datetime import datetime as real_datetime
 
+    fixed_now = real_datetime(2026, 11, 29, 12, 0, 0, tzinfo=UTC)
+
+    class FixedDateTime:
+        @staticmethod
+        def now(tz=None):
+            return fixed_now.astimezone(tz) if tz is not None else fixed_now
+
+    monkeypatch.setattr("app.services.nlp_parser.datetime", FixedDateTime)
+
+    parser = DeterministicNLPParser()
     res_yest = parser.parse("yesterday squat 100 kg for 5 reps, 3 sets")
-    assert res_yest.workouts[0].performed_on == today - timedelta(days=1)
+    assert res_yest.workouts[0].performed_on == date(2026, 11, 28)
 
     res_iso = parser.parse("squat 100 kg for 5 reps, 3 sets on 2026-11-08")
     assert res_iso.workouts[0].performed_on == date(2026, 11, 8)

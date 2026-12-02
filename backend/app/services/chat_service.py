@@ -13,7 +13,14 @@ from app.schemas.chat import ChatResponse, ClarificationItem, SavedRecords
 from app.schemas.nutrition import NutritionOut
 from app.schemas.readiness import ReadinessOut
 from app.schemas.workout import WorkoutOut
-from app.services.coach_service import coach_reply
+from app.services.coach_service import (
+    COACH_DISCLAIMER,
+    coach_reply,
+    crisis_reply,
+    is_crisis,
+    is_restriction,
+    restriction_reply,
+)
 from app.services.nlp_parser import DeterministicNLPParser, ParseResult
 
 
@@ -21,7 +28,34 @@ class ChatService:
     def __init__(self, parser: DeterministicNLPParser | None = None):
         self.parser = parser or DeterministicNLPParser()
 
-    def process_chat_message(self, db: Session, user: User, message: str, timezone: str | None = None) -> ChatResponse:
+    def process_chat_message(
+        self,
+        db: Session,
+        user: User,
+        message: str,
+        timezone: str | None = None,
+        conversation_id: str | None = None,
+    ) -> ChatResponse:
+        if is_crisis(message):
+            return ChatResponse(
+                reply=crisis_reply(),
+                saved=SavedRecords(workouts=[], nutrition=[], readiness=[]),
+                clarifications=[],
+                warnings=[],
+                metrics={"session_volume_kg": 0.0, "best_e1rm": {}},
+                conversation_id=conversation_id,
+            )
+
+        if is_restriction(message):
+            return ChatResponse(
+                reply=f"{restriction_reply()}\n\n{COACH_DISCLAIMER}",
+                saved=SavedRecords(workouts=[], nutrition=[], readiness=[]),
+                clarifications=[],
+                warnings=[],
+                metrics={"session_volume_kg": 0.0, "best_e1rm": {}},
+                conversation_id=conversation_id,
+            )
+
         user_tz = timezone or user.timezone or "UTC"
         parse_result: ParseResult = self.parser.parse(message, user_timezone=user_tz)
 
@@ -154,7 +188,7 @@ class ChatService:
                 questions_text = " ".join(c.question for c in clarification_items)
                 reply_text = f"{reply_text} Note: {questions_text}".strip()
         elif is_conversational:
-            coach_text = coach_reply(db, user, message)
+            coach_text = coach_reply(db, user, message, conversation_id=conversation_id)
             reply_text = coach_text if coach_text is not None else self.generate_ai_conversational_reply(message, user)
             clarification_items = []
         elif parse_result.clarifications:
@@ -166,7 +200,7 @@ class ChatService:
             questions_text = " ".join(c.question for c in clarification_items)
             reply_text = f"{reply_text} {questions_text}".strip()
         else:
-            coach_text = coach_reply(db, user, message)
+            coach_text = coach_reply(db, user, message, conversation_id=conversation_id)
             reply_text = coach_text if coach_text is not None else self.generate_ai_conversational_reply(message, user)
             clarification_items = []
 
@@ -180,6 +214,7 @@ class ChatService:
             clarifications=clarification_items,
             warnings=warnings,
             metrics={"session_volume_kg": round(session_volume, 1), "best_e1rm": best_e1rm},
+            conversation_id=conversation_id,
         )
 
     def generate_ai_conversational_reply(self, message: str, user: User) -> str:
