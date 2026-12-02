@@ -685,21 +685,41 @@ def sanitize_coach_text(text: str) -> str:
     return sanitized_body
 
 
-def build_context(db: Session, user: User, include_targets: bool = True, question: str = "") -> str:
+def build_context_with_meta(
+    db: Session, user: User, include_targets: bool = True, question: str = ""
+) -> Tuple[str, Dict[str, Any]]:
     """
     Loads the athlete's full profile and last 14 days for this user only (up to 50 rows per table, newest first),
-    formatted as plain text lines.
+    formatted as plain text lines, alongside a target_meta dict indicating saved vs estimated status.
     If user.hide_calorie_targets is true, or include_targets is false,
     writes 'Targets: withheld' instead of numbers.
     """
     cutoff_date = date.today() - timedelta(days=14)
     withhold_calories = getattr(user, "hide_calorie_targets", False) or not include_targets
+    custom_p = getattr(user, "target_protein_g", None)
+    custom_c = getattr(user, "target_carbs_g", None)
+    custom_f = getattr(user, "target_fat_g", None)
+    has_custom_macros = any(v is not None for v in (custom_p, custom_c, custom_f))
+    raw_cal = getattr(user, "target_calories", None)
+    custom_cal_flag = bool(getattr(user, "custom_calories_set", False))
+    has_custom_cal = raw_cal is not None and (custom_cal_flag or has_custom_macros or raw_cal != 2500)
+    missing_bw = getattr(user, "bodyweight_kg", None) is None
+
+    target_meta: Dict[str, Any] = {
+        "withhold": withhold_calories,
+        "missing_bw": missing_bw,
+        "calories_saved": has_custom_cal,
+        "raw_cal": raw_cal,
+        "custom_p": custom_p,
+        "custom_c": custom_c,
+        "custom_f": custom_f,
+    }
 
     # 1. Targets (prefer user-saved targets first, fill missing with calculate_user_targets)
     target_lines: List[str] = []
     if withhold_calories:
         target_lines.append("Targets: withheld")
-    elif getattr(user, "bodyweight_kg", None) is None:
+    elif missing_bw:
         if _needs_bodyweight(question):
             target_lines.append(
                 "CRITICAL MISSING VALUE: Weight (bodyweight_kg) is Not specified. Ask ONLY for bodyweight in one short question before giving any protein or calorie number. Do NOT assume any weight."
@@ -708,12 +728,6 @@ def build_context(db: Session, user: User, include_targets: bool = True, questio
             target_lines.append("Targets: not calculated (Weight is Not specified)")
     else:
         calc = calculate_user_targets(user)
-        custom_p = getattr(user, "target_protein_g", None)
-        custom_c = getattr(user, "target_carbs_g", None)
-        custom_f = getattr(user, "target_fat_g", None)
-        has_custom_macros = any(v is not None for v in (custom_p, custom_c, custom_f))
-        raw_cal = getattr(user, "target_calories", None)
-        has_custom_cal = raw_cal is not None and (raw_cal != 2500 or has_custom_macros)
 
         if has_custom_cal or has_custom_macros:
             m = calc["macros"] if calc["profile_complete"] else {}
@@ -839,18 +853,23 @@ def build_context(db: Session, user: User, include_targets: bool = True, questio
         "\nRecovery & Readiness (last 14 days):",
         "\n".join(readiness_lines),
     ]
-    return "\n".join(lines)
+    return "\n".join(lines), target_meta
 
 
-def answer(
+def build_context(db: Session, user: User, include_targets: bool = True, question: str = "") -> str:
+    context, _ = build_context_with_meta(db=db, user=user, include_targets=include_targets, question=question)
+    return context
+
+
+def answer_with_meta(
     db: Session,
     user: User,
     question: str,
     conversation_id: str | None = None,
     history: List[Dict[str, str]] | None = None,
-) -> str:
+) -> Tuple[str, Dict[str, Any]]:
     include_targets = not is_restriction(question) and not getattr(user, "hide_calorie_targets", False)
-    context = build_context(db, user, include_targets=include_targets, question=question)
+    context, target_meta = build_context_with_meta(db, user, include_targets=include_targets, question=question)
 
     resolved_history = history if history is not None else get_conversation_history(db, user.user_id, conversation_id)
 
@@ -873,7 +892,18 @@ def answer(
     choice = response.choices[0]
     raw_content = choice.message.content or ""
     finish_reason = getattr(choice, "finish_reason", None)
-    return _ensure_complete_reply(raw_content, finish_reason=finish_reason, question=question)
+    return _ensure_complete_reply(raw_content, finish_reason=finish_reason, question=question), target_meta
+
+
+def answer(
+    db: Session,
+    user: User,
+    question: str,
+    conversation_id: str | None = None,
+    history: List[Dict[str, str]] | None = None,
+) -> str:
+    reply, _ = answer_with_meta(db=db, user=user, question=question, conversation_id=conversation_id, history=history)
+    return reply
 
 
 def _increment_usage(db: Session, user_id: str, used_on: date) -> None:
@@ -914,25 +944,24 @@ def _increment_usage(db: Session, user_id: str, used_on: date) -> None:
     db.commit()
 
 
-def _ensure_estimated_labels(text: str, user: User, question: str) -> str:
+def _ensure_estimated_labels(text: str, target_meta: Dict[str, Any], question: str) -> str:
     """
-    When targets are estimated (not saved by user), ensure each estimated calorie or
-    daily macro target number carries the exact literal token '(estimated)' next to it.
+    Use the saved-or-estimated target_meta flag from build_context_with_meta so a saved target
+    (including 2500 kcal) is never labeled estimated, and estimated numbers carry '(estimated)'.
     """
-    if not text or getattr(user, "hide_calorie_targets", False) or getattr(user, "bodyweight_kg", None) is None:
+    if not text or target_meta.get("withhold") or target_meta.get("missing_bw"):
         return text
     if not (_needs_bodyweight(question) or re.search(r"\b(?:targets?|eat|diet|nutrition)\b", (question or "").lower())):
         return text
 
-    custom_p = getattr(user, "target_protein_g", None)
-    custom_c = getattr(user, "target_carbs_g", None)
-    custom_f = getattr(user, "target_fat_g", None)
-    has_custom_macros = any(v is not None for v in (custom_p, custom_c, custom_f))
-    raw_cal = getattr(user, "target_calories", None)
-    has_custom_cal = raw_cal is not None and (raw_cal != 2500 or has_custom_macros)
+    calories_saved = bool(target_meta.get("calories_saved", False))
+    raw_cal = target_meta.get("raw_cal")
+    custom_p = target_meta.get("custom_p")
+    custom_c = target_meta.get("custom_c")
+    custom_f = target_meta.get("custom_f")
 
     def _is_saved_cal(val: float) -> bool:
-        return bool(has_custom_cal and raw_cal is not None and abs(val - float(raw_cal)) < 1.5)
+        return bool(calories_saved and raw_cal is not None and abs(val - float(raw_cal)) < 1.5)
 
     def _is_saved_macro(val: float, noun: str) -> bool:
         n_low = (noun or "").lower()
@@ -1062,7 +1091,9 @@ def coach_reply_with_meta(
     # 6. Call answer(). If it raises, log with logger.exception including only the user ID,
     # never the question text. For injury mentions, still return the professional referral without a workout plan.
     try:
-        reply_text = answer(db, user, question, conversation_id=conversation_id, history=resolved_history)
+        reply_text, target_meta = answer_with_meta(
+            db, user, question, conversation_id=conversation_id, history=resolved_history
+        )
     except Exception:
         logger.exception("AI Coach model call failed for user_id=%s", user.user_id)
         if _is_injury_mention(question):
@@ -1105,7 +1136,7 @@ def coach_reply_with_meta(
         if has_gram_or_cal or not asks_weight:
             sanitized_body = "What is your current bodyweight (in kg or lbs) so I can give you an accurate recommendation?"
 
-    sanitized_body = _ensure_estimated_labels(sanitized_body, user, question)
+    sanitized_body = _ensure_estimated_labels(sanitized_body, target_meta, question)
 
     if sanitized_body:
         return f"{sanitized_body}\n\n{COACH_DISCLAIMER}", applied_updates

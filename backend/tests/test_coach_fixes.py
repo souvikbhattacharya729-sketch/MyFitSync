@@ -244,8 +244,9 @@ def test_estimated_targets_include_exact_estimated_token_next_to_each_number(db_
     assert "137 g protein (estimated)" in reply
     assert "1.8 g per kg (estimated)" not in reply
 
-    # Saved user targets should NOT receive "(estimated)"
+    # (c) Saved 2555 kcal and 165 g -> no "(estimated)" label
     test_user_a.target_calories = 2555
+    test_user_a.custom_calories_set = True
     test_user_a.target_protein_g = 165.0
     db_session.commit()
     mock_saved = _mock_groq("Your saved targets are 2,555 kcal and 165 g protein.")
@@ -256,3 +257,60 @@ def test_estimated_targets_include_exact_estimated_token_next_to_each_number(db_
     assert saved_reply is not None
     assert "2,555 kcal (estimated)" not in saved_reply
     assert "165 g protein (estimated)" not in saved_reply
+
+
+def test_saved_2500_kcal_via_me_never_labeled_estimated_while_unsaved_is(client, monkeypatch):
+    monkeypatch.setenv("COACH_ENABLED", "true")
+    monkeypatch.setenv("GROQ_API_KEY", "mock_key")
+
+    reg = client.post(
+        "/api/v1/auth/register",
+        json={
+            "email": "flagcheck@example.com",
+            "password": "StrongPassword123!",
+            "name": "Flag Check",
+            "age": 28,
+            "sex": "male",
+            "height_cm": 178.0,
+            "bodyweight_kg": 76.0,
+            "activity_level": "moderate",
+            "goal": "maintain",
+        },
+    )
+    assert reg.status_code == 201
+    tok = client.post(
+        "/api/v1/auth/login",
+        json={"email": "flagcheck@example.com", "password": "StrongPassword123!"},
+    ).json()["access_token"]
+    headers = {"Authorization": f"Bearer {tok}"}
+    conv = client.post("/api/v1/coach/conversations", json={}, headers=headers).json()
+
+    # (b) No saved target yet -> each estimated number carries "(estimated)"
+    mock_unsaved = _mock_groq("Your target is 2,693 kcal and 137 g protein per day.")
+    with patch.object(coach_service, "get_client", return_value=mock_unsaved):
+        r_unsaved = client.post(
+            f"/api/v1/coach/conversations/{conv['id']}/messages",
+            json={"content": "What are my daily calorie and protein targets?"},
+            headers=headers,
+        )
+    assert r_unsaved.status_code == 200
+    body_unsaved = r_unsaved.json()["assistant_message"]["content"]
+    assert "2,693 kcal (estimated)" in body_unsaved
+    assert "137 g protein (estimated)" in body_unsaved
+
+    # (a) Explicitly save target_calories = 2500 via PATCH /me -> no "(estimated)" label on 2500
+    p_res = client.patch("/api/v1/auth/me", json={"target_calories": 2500}, headers=headers)
+    assert p_res.status_code == 200
+
+    mock_2500 = _mock_groq("Your saved calorie target is 2,500 kcal per day.")
+    with patch.object(coach_service, "get_client", return_value=mock_2500):
+        r_2500 = client.post(
+            f"/api/v1/coach/conversations/{conv['id']}/messages",
+            json={"content": "What is my daily calorie target?"},
+            headers=headers,
+        )
+    assert r_2500.status_code == 200
+    body_2500 = r_2500.json()["assistant_message"]["content"]
+    sent_2500 = mock_2500.chat.completions.create.call_args.kwargs["messages"][-1]["content"]
+    assert "Targets (set by you): Daily Target: 2500 kcal (set by you)" in sent_2500
+    assert "(estimated)" not in body_2500

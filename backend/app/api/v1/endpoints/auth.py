@@ -55,6 +55,7 @@ def register(user_in: UserRegister, db: Session = Depends(get_db)):
         activity_level=user_in.activity_level,
         goal=user_in.goal,
         target_calories=user_in.target_calories,
+        custom_calories_set=("target_calories" in user_in.model_fields_set),
         target_protein_g=user_in.target_protein_g,
         target_carbs_g=user_in.target_carbs_g,
         target_fat_g=user_in.target_fat_g,
@@ -155,6 +156,7 @@ def update_current_user_profile(
         user.goal = profile_update.goal
     if profile_update.target_calories is not None:
         user.target_calories = profile_update.target_calories
+        user.custom_calories_set = True
     if profile_update.target_protein_g is not None:
         user.target_protein_g = profile_update.target_protein_g
     if profile_update.target_carbs_g is not None:

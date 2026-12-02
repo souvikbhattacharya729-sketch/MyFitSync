@@ -23,6 +23,7 @@ class User(Base):
     )  # 'sedentary', 'light', 'moderate', 'very_active', 'extra_active'
     goal = Column(String(20), nullable=True)  # 'lose', 'maintain', 'gain'
     target_calories = Column(Integer, nullable=False, default=2500)
+    custom_calories_set = Column(Boolean, nullable=False, default=False, server_default="false")
     target_protein_g = Column(Float, nullable=True)
     target_carbs_g = Column(Float, nullable=True)
     target_fat_g = Column(Float, nullable=True)
