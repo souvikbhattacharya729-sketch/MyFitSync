@@ -33,6 +33,7 @@ class UserRegister(BaseModel):
     hide_calorie_targets: bool = Field(default=False)
     training_experience: str | None = Field(default=None, max_length=500)
     injury_history: str | None = Field(default=None, max_length=1000)
+    strength_history: str | None = Field(default=None, max_length=1000)
     timezone: str = Field(default="UTC")
 
 
@@ -60,6 +61,7 @@ class UserProfileUpdate(BaseModel):
     hide_calorie_targets: bool | None = Field(default=None)
     training_experience: str | None = Field(default=None, max_length=500)
     injury_history: str | None = Field(default=None, max_length=1000)
+    strength_history: str | None = Field(default=None, max_length=1000)
     timezone: str | None = None
 
 
@@ -80,6 +82,7 @@ class UserOut(BaseModel):
     hide_calorie_targets: bool = False
     training_experience: str | None = None
     injury_history: str | None = None
+    strength_history: str | None = None
     timezone: str
     created_at: datetime
 

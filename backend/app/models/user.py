@@ -29,6 +29,7 @@ class User(Base):
     hide_calorie_targets = Column(Boolean, nullable=False, default=False, server_default="false")
     training_experience = Column(String(500), nullable=True)
     injury_history = Column(String(1000), nullable=True)
+    strength_history = Column(String(1000), nullable=True)
     timezone = Column(String(50), nullable=False, default="UTC")
     created_at = Column(DateTime, nullable=False, default=lambda: datetime.now(UTC))
 

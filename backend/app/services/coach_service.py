@@ -261,7 +261,119 @@ def extract_profile_updates(question: str, last_assistant_msg: str | None = None
         if bare_sex:
             updates["sex"] = bare_sex.group(1)
 
+    # 5. Injury history extraction
+    asked_injury = ("injur" in prev_lower or "pain history" in prev_lower) and "?" in prev_lower
+    inline_injury = re.search(
+        r"\b(?:my\s+(?:knee|right knee|left knee|back|lower back|shoulder|hip|ankle|wrist|elbow|neck|hamstring|quad|calf|achilles|groin)\s+hurts?.*|"
+        r"i have\s+(?:a\s+)?(?:mild|chronic|sharp|left|right|knee|back|lower back|shoulder|hip|ankle|wrist|elbow|neck)\s+[a-z\s]{0,25}\b(?:pain|tendonitis|strain|sprain)|"
+        r"i injured\s+my\s+(?:knee|back|shoulder|hip|ankle|wrist|elbow|neck|leg|arm|hamstring))",
+        lower,
+    )
+    if asked_injury:
+        if re.fullmatch(r"\s*(?:no|none|no injuries|healthy|nothing)\s*\.?\s*", lower):
+            updates["injury_history"] = "None reported"
+        else:
+            updates["injury_history"] = text[:1000]
+    elif inline_injury and not re.search(r"\b(?:avoid|avoids|respect|respects|without)\b", lower):
+        updates["injury_history"] = text[:1000]
+
+    # 6. Training experience & strength history extraction
+    exp_match = re.search(
+        r"\b(\d+\s*(?:years?|yrs?|months?)\s*(?:of\s+)?(?:lifting|training|experience)?|(?:beginner|intermediate|advanced)(?:\s+lifter)?)\b",
+        lower,
+    )
+    if exp_match and any(w in f"{lower} {prev_lower}" for w in ("lift", "train", "experience", "strength", "bench", "squat", "deadlift")):
+        updates["training_experience"] = exp_match.group(1).strip()[:500]
+
+    asked_strength = any(k in prev_lower for k in ("strength", "current lifts", "training experience")) and "?" in prev_lower
+    inline_strength = re.search(
+        r"\b(?:bench|squat|deadlift|ohp|overhead press|press|row)\b[^.\n]{0,30}?\b\d+(?:\.\d+)?\s*(?:kg|lbs?)\b|"
+        r"\b\d+(?:\.\d+)?\s*(?:kg|lbs?)\s*(?:bench|squat|deadlift|press)\b",
+        lower,
+    )
+    if asked_strength:
+        if re.fullmatch(r"\s*(?:no|none|nothing|just starting)\s*\.?\s*", lower):
+            updates["strength_history"] = "None yet"
+            if "training_experience" not in updates:
+                updates["training_experience"] = "Beginner"
+        else:
+            updates["strength_history"] = text[:1000]
+            if "training_experience" not in updates and exp_match:
+                updates["training_experience"] = exp_match.group(1).strip()[:500]
+    elif inline_strength:
+        updates["strength_history"] = text[:1000]
+
     return updates
+
+
+def _is_injury_mention(text: str) -> bool:
+    low = (text or "").lower()
+    if re.search(r"\b(?:avoids?|respects?)\b", low) and "hurts" not in low and "pain when" not in low:
+        return False
+    return bool(
+        re.search(
+            r"\b(?:my\s+[a-z]+(?:\s+[a-z]+)?\s+hurts?|i have\s+(?:a\s+)?[a-z\s]{0,40}\b(?:pain|injury|tendonitis|strain|sprain)|"
+            r"i injured|i hurt my|pain when|sharp pain)\b",
+            low,
+        )
+    )
+
+
+def _is_strength_mention(text: str) -> bool:
+    low = (text or "").lower()
+    return bool(
+        re.search(
+            r"\b(?:1rm|one rep max|strength|lifting numbers|strength numbers|personal record|pr)\b|"
+            r"\b(?:bench|squat|deadlift|ohp|overhead press|press|row)\b[^.\n]{0,30}?\b\d+(?:\.\d+)?\s*(?:kg|lbs?|reps?)\b",
+            low,
+        )
+    )
+
+
+def detect_missing_history_question(
+    user: User, question: str, history: List[Dict[str, str]] | None = None
+) -> Dict[str, str] | None:
+    """
+    Detect when stored injury or strength/training history is empty and the coach has not
+    yet asked the user for it in the current conversation. Returns a single follow-up
+    question dict or None.
+    """
+    prior = history or []
+    already_asked_injury = any(
+        m.get("role") == "assistant" and "injur" in (m.get("content") or "").lower() and "?" in (m.get("content") or "")
+        for m in prior
+    )
+    already_asked_strength = any(
+        m.get("role") == "assistant"
+        and any(k in (m.get("content") or "").lower() for k in ("strength", "current lifts", "training experience"))
+        and "?" in (m.get("content") or "")
+        for m in prior
+    )
+
+    if _is_injury_mention(question) and not getattr(user, "injury_history", None) and not already_asked_injury:
+        return {
+            "field": "injury_history",
+            "question": (
+                "I cannot diagnose pain or injuries—please see a qualified professional before training through pain. "
+                "Do you have any injury history details you would like me to save to your profile?"
+            ),
+        }
+
+    if (
+        _is_strength_mention(question)
+        and not getattr(user, "strength_history", None)
+        and not getattr(user, "training_experience", None)
+        and not already_asked_strength
+    ):
+        return {
+            "field": "strength_history",
+            "question": (
+                "What are your current strength numbers (such as squat, bench, and deadlift) "
+                "and training experience so I can save them to your profile?"
+            ),
+        }
+
+    return None
 
 
 def apply_profile_updates(db: Session, user: User, updates: Dict[str, Any]) -> Dict[str, Any]:
@@ -270,7 +382,17 @@ def apply_profile_updates(db: Session, user: User, updates: Dict[str, Any]) -> D
     if not updates:
         return applied
 
-    for field in ("height_cm", "bodyweight_kg", "age", "sex", "activity_level", "goal", "training_experience", "injury_history"):
+    for field in (
+        "height_cm",
+        "bodyweight_kg",
+        "age",
+        "sex",
+        "activity_level",
+        "goal",
+        "training_experience",
+        "injury_history",
+        "strength_history",
+    ):
         if field in updates and updates[field] is not None:
             if getattr(user, field) != updates[field]:
                 setattr(user, field, updates[field])
@@ -590,6 +712,7 @@ def build_context(db: Session, user: User, include_targets: bool = True) -> str:
 
     training_exp = getattr(user, "training_experience", None)
     injuries = getattr(user, "injury_history", None)
+    strength = getattr(user, "strength_history", None)
 
     lines = [
         "User profile:",
@@ -601,6 +724,7 @@ def build_context(db: Session, user: User, include_targets: bool = True) -> str:
         f"- Activity Level: {user.activity_level}" if user.activity_level else "- Activity Level: Not specified",
         f"- Goal: {user.goal}" if user.goal else "- Goal: Not specified",
         f"- Training Experience: {training_exp}" if training_exp else "- Training Experience: Not specified",
+        f"- Strength History: {strength}" if strength else "- Strength History: Not specified",
         f"- Injuries: {injuries}" if injuries else "- Injuries: None reported",
         "\n".join(target_lines),
         "\nWorkouts (last 14 days):",
@@ -742,20 +866,48 @@ def coach_reply_with_meta(
     profile_updates = extract_profile_updates(question, last_assistant_msg=last_assistant)
     applied_updates = apply_profile_updates(db, user, profile_updates)
 
+    # Check if required injury or strength history is empty and has not yet been asked
+    if not _mentions(question, RESTRICTION_WORDS):
+        missing_history = detect_missing_history_question(user, question, history=resolved_history)
+        if missing_history is not None:
+            db.commit()
+            return f"{missing_history['question']}\n\n{COACH_DISCLAIMER}", applied_updates
+
     # 5. Increment this user's count for today with an upsert and commit before the model call.
     _increment_usage(db, user.user_id, today)
 
     # 6. Call answer(). If it raises, log with logger.exception including only the user ID,
-    # never the question text, and return None so the caller uses the rule-based reply.
+    # never the question text. For injury mentions, still return the professional referral without a workout plan.
     try:
         reply_text = answer(db, user, question, conversation_id=conversation_id, history=resolved_history)
     except Exception:
         logger.exception("AI Coach model call failed for user_id=%s", user.user_id)
+        if _is_injury_mention(question):
+            safe_referral = (
+                "I cannot diagnose pain or injuries and will not give a workout plan while you are experiencing pain. "
+                "Please see a qualified professional before resuming training."
+            )
+            return f"{safe_referral}\n\n{COACH_DISCLAIMER}", applied_updates
         return None, applied_updates
 
     # 7. On success, strip any model-emitted disclaimer lines, sanitize body, and append COACH_DISCLAIMER once:
     cleaned_lines = [ln for ln in (reply_text or "").splitlines() if not _is_disclaimer_line(ln)]
     sanitized_body = sanitize_coach_text("\n".join(cleaned_lines).strip()).strip()
+
+    # Enforce injury referral guardrail: refer to a qualified professional without prescribing a workout plan
+    if _is_injury_mention(question):
+        has_referral = any(
+            term in sanitized_body.lower()
+            for term in ("see a professional", "see a qualified professional", "qualified professional", "physical therapist", "healthcare professional", "doctor")
+        )
+        has_workout_plan = bool(
+            re.search(r"\b\d+\s*(?:sets?|reps?)\b|\b\d+\s*[x×]\s*\d+\b|workout plan|day\s*1:", sanitized_body, re.I)
+        )
+        if not has_referral or has_workout_plan:
+            sanitized_body = (
+                "I cannot diagnose pain or injuries and will not give a workout plan while you are experiencing pain. "
+                "Please see a qualified professional before resuming training."
+            )
 
     # Enforce missing-bodyweight guardrail: never emit protein grams or calorie numbers without bodyweight
     if (
