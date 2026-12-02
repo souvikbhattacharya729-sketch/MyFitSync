@@ -213,3 +213,46 @@ def test_new_user_without_bodyweight_asks_only_for_bodyweight_and_no_gram_number
     assert "Weight: 78.0 kg" in sent_b2
     me = client.get("/api/v1/auth/me", headers=headers).json()
     assert me["bodyweight_kg"] == 78.0
+
+
+def test_estimated_targets_include_exact_estimated_token_next_to_each_number(db_session, test_user_a, monkeypatch):
+    test_user_a.age = 28
+    test_user_a.sex = "male"
+    test_user_a.height_cm = 178.0
+    test_user_a.bodyweight_kg = 76.0
+    test_user_a.activity_level = "moderate"
+    test_user_a.goal = "maintain"
+    test_user_a.target_calories = 2500
+    test_user_a.target_protein_g = None
+    test_user_a.target_carbs_g = None
+    test_user_a.target_fat_g = None
+    db_session.commit()
+
+    ctx = build_context(db_session, test_user_a, question="How much protein and calories should I eat?")
+    assert "2693 kcal (estimated)" in ctx
+    assert "136.8g (estimated)" in ctx
+
+    monkeypatch.setenv("COACH_ENABLED", "true")
+    monkeypatch.setenv("GROQ_API_KEY", "mock_key")
+    mock_client = _mock_groq("Aim for 2,693 kcal and 137 g protein per day (1.8 g per kg).")
+    with patch.object(coach_service, "get_client", return_value=mock_client):
+        reply = coach_service.coach_reply(
+            db_session, test_user_a, "How much protein and calories should I eat?"
+        )
+    assert reply is not None
+    assert "2,693 kcal (estimated)" in reply
+    assert "137 g protein (estimated)" in reply
+    assert "1.8 g per kg (estimated)" not in reply
+
+    # Saved user targets should NOT receive "(estimated)"
+    test_user_a.target_calories = 2555
+    test_user_a.target_protein_g = 165.0
+    db_session.commit()
+    mock_saved = _mock_groq("Your saved targets are 2,555 kcal and 165 g protein.")
+    with patch.object(coach_service, "get_client", return_value=mock_saved):
+        saved_reply = coach_service.coach_reply(
+            db_session, test_user_a, "How much protein and calories should I eat?"
+        )
+    assert saved_reply is not None
+    assert "2,555 kcal (estimated)" not in saved_reply
+    assert "165 g protein (estimated)" not in saved_reply

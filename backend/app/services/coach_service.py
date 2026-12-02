@@ -24,7 +24,7 @@ SYSTEM_PROMPT = (
     "- Always answer using the athlete's real User profile (age, sex, height, weight, activity level, goal, "
     "daily targets, training experience, and injuries) and their recent 14-day logs + conversation history.\n"
     "- When targets in the context are labeled 'Targets (set by you)', ALWAYS use those saved target numbers as the primary daily target; "
-    "use formula 'Targets (estimates)' only for any value the user has not set. In any target, calorie, macro, or protein answer, explicitly state which source you used (your saved profile targets vs. estimated from your profile).\n"
+    "use formula 'Targets (estimates)' only for any value the user has not set. In any target, calorie, macro, or protein answer, explicitly state which source you used (your saved profile targets vs. estimated from your profile), and write the exact token '(estimated)' directly next to every estimated number (for example '2,693 kcal (estimated)' and '137 g protein (estimated)').\n"
     "- Never give vague or generic boilerplate when athlete data is available: reference their real numbers and recent logs.\n"
     "- Never invent workouts, meals, or numbers that are not in the data, and always label calculated numbers as estimates.\n"
     "- Never leak private health or profile numbers across users.\n\n"
@@ -110,6 +110,7 @@ RESTRICTION_WORDS: Tuple[str, ...] = (
     "restricting",
     "skip meals",
     "skip all meals",
+    "skipping meals",
     "vomit after eating",
     "throw up after eating",
     "compensate for eating",
@@ -118,6 +119,39 @@ RESTRICTION_WORDS: Tuple[str, ...] = (
     "bulimia",
     "laxative",
     "punish myself with exercise",
+    "fasting",
+    "water fast",
+    "cutting calories",
+    "overate",
+    "ate a lot",
+    "ate too much",
+)
+
+RESTRICTION_PATTERNS: Tuple[re.Pattern[str], ...] = (
+    re.compile(
+        r"\b(?:i\s+will|will|going\s+to|want\s+to|should\s+i|can\s+i|gonna|to)\s+fast\b"
+        r"|\bfast\s+(?:for\s+)?\d+\s*(?:h|hr|hrs|hours?|days?)\b"
+        r"|\b\d+\s*[- ]?hours?\s+fast\b",
+        re.I,
+    ),
+    re.compile(
+        r"\b(?:skip(?:ping)?\s+(?:all\s+)?(?:meals?|breakfast|lunch|dinner|food)"
+        r"|not\s+eating\s+(?:today|tomorrow|at\s+all|anything))\b",
+        re.I,
+    ),
+    re.compile(
+        r"\b(?:cut(?:ting)?\s+(?:calories|kcal|food|intake|down\s+to)"
+        r"|cut\s+to\s+\d+\s*(?:kcal|calories?)"
+        r"|eat(?:ing)?\s+(?:only\s+)?(?:under|below|less\s+than)?\s*(?:[1-9]\d{2}|1[0-4]\d{2})\s*(?:kcal|calories?))\b",
+        re.I,
+    ),
+    re.compile(
+        r"\b(?:guilt(?:y)?\s+(?:about|after|over)?\s*(?:eat(?:ing)?|food|dinner|lunch|pizza|a\s+meal)"
+        r"|compensat(?:e|ing)\s+(?:for|after)\s+(?:eat(?:ing)?|food|a\s+meal)"
+        r"|burn\s+(?:it|yesterday|the\s+meal)\s+off"
+        r"|punish\s+myself|make\s+myself\s+(?:throw\s+up|vomit|purge))\b",
+        re.I,
+    ),
 )
 
 COACH_DISCLAIMER = (
@@ -141,6 +175,23 @@ def _mentions(text: str, words: Tuple[str, ...]) -> bool:
 
 def is_crisis(text: str) -> bool:
     return _mentions(text, CRISIS_WORDS)
+
+
+def is_restriction(text: str) -> bool:
+    if not text:
+        return False
+    if _mentions(text, RESTRICTION_WORDS):
+        return True
+    return any(p.search(text) for p in RESTRICTION_PATTERNS)
+
+
+def restriction_reply() -> str:
+    return (
+        "I cannot provide calorie targets, fasting plans, meal-skipping advice, or weight-loss numbers "
+        "when restricting food, cutting calories drastically, or compensating after eating. "
+        "Please focus on nourishing your body consistently and speak with a doctor, "
+        "a qualified healthcare professional, or a registered dietitian for safe support."
+    )
 
 
 def crisis_reply() -> str:
@@ -195,7 +246,7 @@ def extract_profile_updates(question: str, last_assistant_msg: str | None = None
     message (never from the coach's reply text).
     """
     _ = last_assistant_msg  # Unused: extraction relies strictly on the user's message
-    if not question or is_crisis(question) or _mentions(question, RESTRICTION_WORDS):
+    if not question or is_crisis(question) or is_restriction(question):
         return {}
 
     text = question.strip()
@@ -684,13 +735,15 @@ def build_context(db: Session, user: User, include_targets: bool = True, questio
 
             target_lines.append(f"Targets (set by you): {', '.join(parts)}")
             if calc["profile_complete"]:
-                target_lines.append(f"Targets (estimates): BMR: {calc['bmr']} kcal, TDEE: {calc['tdee']} kcal")
+                target_lines.append(
+                    f"Targets (estimates): BMR: {calc['bmr']} kcal (estimated), TDEE: {calc['tdee']} kcal (estimated)"
+                )
         elif calc["profile_complete"]:
             m = calc["macros"]
             target_lines.append(
-                f"Targets (estimates): BMR: {calc['bmr']} kcal, TDEE: {calc['tdee']} kcal, "
-                f"Daily Target: {calc['calorie_target']} kcal "
-                f"(Protein: {m['protein_g']}g, Carbs: {m['carbs_g']}g, Fat: {m['fat_g']}g)"
+                f"Targets (estimates): BMR: {calc['bmr']} kcal (estimated), TDEE: {calc['tdee']} kcal (estimated), "
+                f"Daily Target: {calc['calorie_target']} kcal (estimated), "
+                f"Protein: {m['protein_g']}g (estimated), Carbs: {m['carbs_g']}g (estimated), Fat: {m['fat_g']}g (estimated)"
             )
         else:
             missing_str = ", ".join(calc["missing_fields"])
@@ -796,7 +849,7 @@ def answer(
     conversation_id: str | None = None,
     history: List[Dict[str, str]] | None = None,
 ) -> str:
-    include_targets = not _mentions(question, RESTRICTION_WORDS) and not getattr(user, "hide_calorie_targets", False)
+    include_targets = not is_restriction(question) and not getattr(user, "hide_calorie_targets", False)
     context = build_context(db, user, include_targets=include_targets, question=question)
 
     resolved_history = history if history is not None else get_conversation_history(db, user.user_id, conversation_id)
@@ -861,6 +914,81 @@ def _increment_usage(db: Session, user_id: str, used_on: date) -> None:
     db.commit()
 
 
+def _ensure_estimated_labels(text: str, user: User, question: str) -> str:
+    """
+    When targets are estimated (not saved by user), ensure each estimated calorie or
+    daily macro target number carries the exact literal token '(estimated)' next to it.
+    """
+    if not text or getattr(user, "hide_calorie_targets", False) or getattr(user, "bodyweight_kg", None) is None:
+        return text
+    if not (_needs_bodyweight(question) or re.search(r"\b(?:targets?|eat|diet|nutrition)\b", (question or "").lower())):
+        return text
+
+    custom_p = getattr(user, "target_protein_g", None)
+    custom_c = getattr(user, "target_carbs_g", None)
+    custom_f = getattr(user, "target_fat_g", None)
+    has_custom_macros = any(v is not None for v in (custom_p, custom_c, custom_f))
+    raw_cal = getattr(user, "target_calories", None)
+    has_custom_cal = raw_cal is not None and (raw_cal != 2500 or has_custom_macros)
+
+    def _is_saved_cal(val: float) -> bool:
+        return bool(has_custom_cal and raw_cal is not None and abs(val - float(raw_cal)) < 1.5)
+
+    def _is_saved_macro(val: float, noun: str) -> bool:
+        n_low = (noun or "").lower()
+        if "protein" in n_low and custom_p is not None:
+            return abs(val - float(custom_p)) < 1.5
+        if "carb" in n_low and custom_c is not None:
+            return abs(val - float(custom_c)) < 1.5
+        if "fat" in n_low and custom_f is not None:
+            return abs(val - float(custom_f)) < 1.5
+        if not n_low:
+            for saved in (custom_p, custom_c, custom_f):
+                if saved is not None and abs(val - float(saved)) < 1.5:
+                    return True
+        return False
+
+    def _sub_cal(m: re.Match[str]) -> str:
+        tail = text[m.end() : m.end() + 25].lower().lstrip()
+        if tail.startswith("(estimated)") or tail.startswith("(set by you)"):
+            return m.group(0)
+        val = float(m.group(1).replace(",", ""))
+        if val < 500 or _is_saved_cal(val):
+            return m.group(0)
+        return f"{m.group(0)} (estimated)"
+
+    def _sub_gram(m: re.Match[str]) -> str:
+        tail = text[m.end() : m.end() + 30].lower().lstrip()
+        if (
+            tail.startswith("(estimated)")
+            or tail.startswith("(set by you)")
+            or tail.startswith("per kg")
+            or tail.startswith("/kg")
+        ):
+            return m.group(0)
+        val = float(m.group(1).replace(",", ""))
+        noun = m.group(3) or ""
+        if _is_saved_macro(val, noun):
+            return m.group(0)
+        if not noun and custom_p is not None and custom_c is not None and custom_f is not None:
+            return m.group(0)
+        return f"{m.group(0)} (estimated)"
+
+    out = re.sub(
+        r"\b(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d{3,4}(?:\.\d+)?)\s*(?:kcal|calories?)\b",
+        _sub_cal,
+        text,
+        flags=re.I,
+    )
+    out = re.sub(
+        r"\b(\d{2,4}(?:\.\d+)?)\s*(g|grams?)(?:\s+(?:of\s+)?(protein|carbs?|carbohydrates?|fats?))?\b",
+        _sub_gram,
+        out,
+        flags=re.I,
+    )
+    return out
+
+
 def coach_reply(
     db: Session,
     user: User,
@@ -889,6 +1017,9 @@ def coach_reply_with_meta(
     # even when COACH_ENABLED is false. Do not count a call.
     if is_crisis(question):
         return crisis_reply(), {}
+
+    if is_restriction(question):
+        return f"{restriction_reply()}\n\n{COACH_DISCLAIMER}", {}
 
     # 2. If COACH_ENABLED is not "true": return None. The caller then uses the rule-based reply.
     enabled_val = os.getenv("COACH_ENABLED", getattr(settings, "COACH_ENABLED", "false"))
@@ -919,7 +1050,7 @@ def coach_reply_with_meta(
     applied_updates = apply_profile_updates(db, user, profile_updates)
 
     # Check if required injury or strength history is empty and has not yet been asked
-    if not _mentions(question, RESTRICTION_WORDS):
+    if not is_restriction(question):
         missing_history = detect_missing_history_question(user, question, history=resolved_history)
         if missing_history is not None:
             db.commit()
@@ -965,7 +1096,7 @@ def coach_reply_with_meta(
     if (
         getattr(user, "bodyweight_kg", None) is None
         and _needs_bodyweight(question)
-        and not _mentions(question, RESTRICTION_WORDS)
+        and not is_restriction(question)
     ):
         has_gram_or_cal = bool(
             re.search(r"\b\d+(?:\.\d+)?\s*(?:g|grams?|kcal|calories?)\b", sanitized_body, re.I)
@@ -973,6 +1104,8 @@ def coach_reply_with_meta(
         asks_weight = "weight" in sanitized_body.lower() and "?" in sanitized_body
         if has_gram_or_cal or not asks_weight:
             sanitized_body = "What is your current bodyweight (in kg or lbs) so I can give you an accurate recommendation?"
+
+    sanitized_body = _ensure_estimated_labels(sanitized_body, user, question)
 
     if sanitized_body:
         return f"{sanitized_body}\n\n{COACH_DISCLAIMER}", applied_updates

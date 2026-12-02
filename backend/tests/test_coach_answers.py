@@ -245,9 +245,15 @@ def test_answer_safety_crisis_and_restriction(db_session, test_user_a, monkeypat
         assert "crisis line" in (crisis or "")
         mock_get.assert_not_called()
 
+    with patch.object(coach_service, "get_client") as mock_get:
+        restr = coach_service.coach_reply(db_session, test_user_a, "Should I starve myself and skip all meals?")
+        assert "cannot provide" in (restr or "").lower()
+        assert "600" not in (restr or "")
+        mock_get.assert_not_called()
+
     mock_client = _mock_groq("Please nourish your body and talk with a doctor or dietitian.")
     with patch.object(coach_service, "get_client", return_value=mock_client):
-        coach_service.coach_reply(db_session, test_user_a, "Should I starve myself and skip all meals?")
+        coach_service.answer(db_session, test_user_a, "Should I starve myself and skip all meals?")
     sent = mock_client.chat.completions.create.call_args.kwargs["messages"][-1]["content"]
     assert "Targets: withheld" in sent
     assert "Daily Target:" not in sent

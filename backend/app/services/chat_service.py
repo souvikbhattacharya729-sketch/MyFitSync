@@ -13,7 +13,14 @@ from app.schemas.chat import ChatResponse, ClarificationItem, SavedRecords
 from app.schemas.nutrition import NutritionOut
 from app.schemas.readiness import ReadinessOut
 from app.schemas.workout import WorkoutOut
-from app.services.coach_service import coach_reply
+from app.services.coach_service import (
+    COACH_DISCLAIMER,
+    coach_reply,
+    crisis_reply,
+    is_crisis,
+    is_restriction,
+    restriction_reply,
+)
 from app.services.nlp_parser import DeterministicNLPParser, ParseResult
 
 
@@ -29,6 +36,26 @@ class ChatService:
         timezone: str | None = None,
         conversation_id: str | None = None,
     ) -> ChatResponse:
+        if is_crisis(message):
+            return ChatResponse(
+                reply=crisis_reply(),
+                saved=SavedRecords(workouts=[], nutrition=[], readiness=[]),
+                clarifications=[],
+                warnings=[],
+                metrics={"session_volume_kg": 0.0, "best_e1rm": {}},
+                conversation_id=conversation_id,
+            )
+
+        if is_restriction(message):
+            return ChatResponse(
+                reply=f"{restriction_reply()}\n\n{COACH_DISCLAIMER}",
+                saved=SavedRecords(workouts=[], nutrition=[], readiness=[]),
+                clarifications=[],
+                warnings=[],
+                metrics={"session_volume_kg": 0.0, "best_e1rm": {}},
+                conversation_id=conversation_id,
+            )
+
         user_tz = timezone or user.timezone or "UTC"
         parse_result: ParseResult = self.parser.parse(message, user_timezone=user_tz)
 

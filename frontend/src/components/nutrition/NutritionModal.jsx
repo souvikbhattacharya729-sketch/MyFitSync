@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { X, Utensils, Sparkles, Check } from 'lucide-react';
 import { estimateFoodMacros, searchFoodSuggestions, POPULAR_FOODS } from '../../data/foodDatabase';
 
@@ -148,17 +149,20 @@ export const NutritionModal = ({ isOpen, onClose, onSave, entry = null }) => {
   const pctC = totalMacroGrams > 0 ? Math.round((numC / totalMacroGrams) * 100) : 0;
   const pctF = totalMacroGrams > 0 ? Math.round((numF / totalMacroGrams) * 100) : 0;
 
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-sage-forest/40 backdrop-blur-md p-4">
-      <div className="w-full max-w-lg rounded-2xl border border-sage-border bg-white p-6 shadow-2xl text-sage-forest animate-in fade-in zoom-in-95 duration-150">
+  const modalContent = (
+    <div
+      data-testid="nutrition-modal-backdrop"
+      className="fixed inset-0 z-50 flex items-start sm:items-center justify-center overflow-y-auto bg-[#263D32]/50 dark:bg-black/70 backdrop-blur-md p-3 sm:p-4"
+    >
+      <div className="my-auto w-full max-w-lg rounded-2xl border border-sage-border bg-white dark:bg-[#16221D] p-4 sm:p-6 shadow-2xl text-sage-forest animate-in fade-in zoom-in-95 duration-150">
         {/* Modal Header */}
-        <div className="flex items-center justify-between pb-4 border-b border-sage-border">
+        <div className="flex items-center justify-between pb-3.5 sm:pb-4 border-b border-sage-border">
           <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-sage-mint text-sage-action border border-sage-sage/30 shadow-sm">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-sage-mint text-sage-action border border-sage-sage/30 shadow-sm">
               <Utensils className="h-5 w-5" />
             </div>
             <div>
-              <h3 className="text-base font-bold text-sage-forest">
+              <h3 className="text-base font-bold text-sage-forest leading-tight">
                 {entry ? 'Edit Nutrition Entry' : 'Smart Nutrition & Macro Logger'}
               </h3>
               <p className="text-[11px] text-sage-muted">
@@ -167,20 +171,22 @@ export const NutritionModal = ({ isOpen, onClose, onSave, entry = null }) => {
             </div>
           </div>
           <button
+            type="button"
             onClick={onClose}
-            className="rounded-xl p-2 text-sage-muted hover:text-sage-forest hover:bg-sage-surface transition-colors"
+            aria-label="Close modal"
+            className="rounded-xl p-2 text-sage-muted hover:text-sage-forest hover:bg-sage-surface transition-colors shrink-0"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
         {error && (
-          <div className="mt-4 rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs text-rose-700 font-medium">
+          <div className="mt-4 rounded-xl border border-rose-200 dark:border-rose-900 bg-rose-50 dark:bg-rose-950/40 p-3 text-xs text-rose-700 dark:text-rose-300 font-medium">
             {error}
           </div>
         )}
 
-        <form onSubmit={handleSubmit} className="mt-4 space-y-4">
+        <form onSubmit={handleSubmit} className="mt-4 space-y-3.5 sm:space-y-4">
           {/* Meal Description with Autocomplete */}
           <div className="relative" ref={suggestionsRef}>
             <div className="flex items-center justify-between mb-1.5">
@@ -196,8 +202,8 @@ export const NutritionModal = ({ isOpen, onClose, onSave, entry = null }) => {
               value={mealTitle}
               onChange={(e) => handleTitleChange(e.target.value)}
               onFocus={() => mealTitle.trim().length >= 2 && setShowSuggestions(suggestions.length > 0)}
-              placeholder="e.g. Boiled egg, Chicken breast, White rice"
-              className="w-full rounded-xl border border-sage-border bg-white px-3.5 py-2.5 text-sm text-sage-forest focus:border-sage-action focus:outline-none focus:ring-1 focus:ring-sage-action placeholder-sage-muted/60 shadow-sm transition-colors"
+              placeholder="e.g. Boiled egg, Chicken, Rice"
+              className="w-full rounded-xl border border-sage-border bg-white dark:bg-[#0F1714] px-3.5 py-2.5 text-sm text-sage-forest focus:border-sage-action focus:outline-none focus:ring-1 focus:ring-sage-action placeholder-sage-muted/60 shadow-sm transition-colors"
               autoFocus
             />
 
@@ -267,11 +273,11 @@ export const NutritionModal = ({ isOpen, onClose, onSave, entry = null }) => {
                 <select
                   value={unit}
                   onChange={(e) => handleUnitChange(e.target.value)}
-                  className="w-full rounded-xl border border-sage-border bg-white px-3 py-2 text-sm text-sage-forest font-semibold focus:border-sage-action focus:outline-none cursor-pointer shadow-sm"
+                  className="w-full rounded-xl border border-sage-border bg-white dark:bg-[#0F1714] px-3 py-2 text-sm text-sage-forest font-semibold focus:border-sage-action focus:outline-none cursor-pointer shadow-sm whitespace-nowrap"
                 >
                   {UNIT_OPTIONS.map((u) => (
                     <option key={u} value={u}>
-                      {u === 'pcs' ? 'pcs (pieces)' : u === 'grms' ? 'grms (grams)' : u}
+                      {u === 'pcs' ? 'pieces' : u === 'grms' ? 'grams' : u}
                     </option>
                   ))}
                 </select>
@@ -305,14 +311,14 @@ export const NutritionModal = ({ isOpen, onClose, onSave, entry = null }) => {
             </div>
           </div>
 
-          {/* Macro Trio Grid */}
-          <div className="grid grid-cols-3 gap-3">
-            <div className="rounded-xl border border-sage-sage/40 bg-sage-mint/40 p-2.5 shadow-sm">
-              <div className="flex items-center justify-between text-xs font-bold mb-1">
+          {/* Macro Trio Grid — stacked single-line rows on phones, 3-column grid on >=640px */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 sm:gap-3">
+            <div className="rounded-xl border border-sage-sage/40 bg-sage-mint/40 p-2.5 shadow-sm flex sm:block items-center justify-between gap-3">
+              <div className="flex items-center gap-2 sm:justify-between text-xs font-bold sm:mb-1">
                 <span className="text-sage-action">Protein</span>
-                <span className="text-[10px] text-sage-muted">4 kcal/g</span>
+                <span className="text-[10px] text-sage-muted whitespace-nowrap">4 kcal/g</span>
               </div>
-              <div className="flex items-baseline gap-1">
+              <div className="flex items-baseline gap-1 w-24 sm:w-full">
                 <input
                   type="number"
                   min="0"
@@ -320,18 +326,18 @@ export const NutritionModal = ({ isOpen, onClose, onSave, entry = null }) => {
                   value={proteinG}
                   onChange={(e) => setProteinG(e.target.value)}
                   placeholder="0"
-                  className="w-full bg-transparent text-sm font-black text-sage-forest focus:outline-none"
+                  className="w-full bg-transparent text-right sm:text-left text-sm font-black text-sage-forest focus:outline-none"
                 />
                 <span className="text-xs text-sage-muted font-bold">g</span>
               </div>
             </div>
 
-            <div className="rounded-xl border border-sage-border bg-sage-surface p-2.5 shadow-sm">
-              <div className="flex items-center justify-between text-xs font-bold mb-1">
+            <div className="rounded-xl border border-sage-border bg-sage-surface p-2.5 shadow-sm flex sm:block items-center justify-between gap-3">
+              <div className="flex items-center gap-2 sm:justify-between text-xs font-bold sm:mb-1">
                 <span className="text-sage-forest">Carbs</span>
-                <span className="text-[10px] text-sage-muted">4 kcal/g</span>
+                <span className="text-[10px] text-sage-muted whitespace-nowrap">4 kcal/g</span>
               </div>
-              <div className="flex items-baseline gap-1">
+              <div className="flex items-baseline gap-1 w-24 sm:w-full">
                 <input
                   type="number"
                   min="0"
@@ -339,18 +345,18 @@ export const NutritionModal = ({ isOpen, onClose, onSave, entry = null }) => {
                   value={carbsG}
                   onChange={(e) => setCarbsG(e.target.value)}
                   placeholder="0"
-                  className="w-full bg-transparent text-sm font-black text-sage-forest focus:outline-none"
+                  className="w-full bg-transparent text-right sm:text-left text-sm font-black text-sage-forest focus:outline-none"
                 />
                 <span className="text-xs text-sage-muted font-bold">g</span>
               </div>
             </div>
 
-            <div className="rounded-xl border border-sage-border bg-sage-surface p-2.5 shadow-sm">
-              <div className="flex items-center justify-between text-xs font-bold mb-1">
+            <div className="rounded-xl border border-sage-border bg-sage-surface p-2.5 shadow-sm flex sm:block items-center justify-between gap-3">
+              <div className="flex items-center gap-2 sm:justify-between text-xs font-bold sm:mb-1">
                 <span className="text-sage-muted">Fat</span>
-                <span className="text-[10px] text-sage-muted">9 kcal/g</span>
+                <span className="text-[10px] text-sage-muted whitespace-nowrap">9 kcal/g</span>
               </div>
-              <div className="flex items-baseline gap-1">
+              <div className="flex items-baseline gap-1 w-24 sm:w-full">
                 <input
                   type="number"
                   min="0"
@@ -358,7 +364,7 @@ export const NutritionModal = ({ isOpen, onClose, onSave, entry = null }) => {
                   value={fatG}
                   onChange={(e) => setFatG(e.target.value)}
                   placeholder="0"
-                  className="w-full bg-transparent text-sm font-black text-sage-forest focus:outline-none"
+                  className="w-full bg-transparent text-right sm:text-left text-sm font-black text-sage-forest focus:outline-none"
                 />
                 <span className="text-xs text-sage-muted font-bold">g</span>
               </div>
@@ -405,4 +411,9 @@ export const NutritionModal = ({ isOpen, onClose, onSave, entry = null }) => {
       </div>
     </div>
   );
+
+  if (typeof document !== 'undefined') {
+    return createPortal(modalContent, document.body);
+  }
+  return modalContent;
 };

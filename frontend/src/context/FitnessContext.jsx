@@ -1,9 +1,11 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import { api } from '../services/api';
+import { useTheme } from './ThemeContext';
 
 const FitnessContext = createContext(null);
 
 export const FitnessProvider = ({ children }) => {
+  const { theme, toggleTheme } = useTheme();
   const [user, setUser] = useState(null);
   const [token, setToken] = useState(api.getToken());
   const [isAuthenticated, setIsAuthenticated] = useState(!!api.getToken());
@@ -14,25 +16,6 @@ export const FitnessProvider = ({ children }) => {
 
   const [targetsData, setTargetsData] = useState(null);
   const [loadingTargets, setLoadingTargets] = useState(false);
-
-  // Enforce Light Theme Only per Mint & Sage design system
-  const [theme, setTheme] = useState('light');
-
-  useEffect(() => {
-    const root = document.documentElement;
-    root.classList.remove('dark');
-    root.classList.add('light');
-    if (document.body) {
-      document.body.classList.remove('dark');
-      document.body.style.backgroundColor = '#F6FAF7';
-      document.body.style.color = '#263D32';
-    }
-    localStorage.setItem('myfitsync_theme', 'light');
-  }, []);
-
-  const toggleTheme = () => {
-    // Light theme only per design system
-  };
 
   const logout = useCallback(() => {
     api.clearToken();

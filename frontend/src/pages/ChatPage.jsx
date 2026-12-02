@@ -12,12 +12,12 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { useFitness } from '../context/FitnessContext';
+import { useTheme } from '../context/ThemeContext';
 import { api } from '../services/api';
 import { ChatMessage } from '../components/chat/ChatMessage';
 import { ConversationSidebar } from '../components/chat/ConversationSidebar';
 
 const LAST_CONV_KEY = 'myfitsync_last_conversation_id';
-const THEME_KEY = 'myfitsync_theme';
 
 const QUICK_PROMPTS = [
   'How am I doing?',
@@ -48,23 +48,10 @@ const writeStorage = (key, value) => {
   }
 };
 
-const getInitialTheme = () => {
-  const stored = readStorage(THEME_KEY);
-  if (stored === 'dark' || stored === 'light') return stored;
-  try {
-    if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {
-      return 'dark';
-    }
-  } catch {
-    // Ignore matchMedia errors
-  }
-  return 'light';
-};
-
 export const ChatPage = () => {
   const { user, refreshDashboard } = useFitness();
+  const { theme, toggleTheme } = useTheme();
 
-  const [theme, setTheme] = useState(getInitialTheme);
   const [conversations, setConversations] = useState([]);
   const [activeConversationId, setActiveConversationId] = useState(null);
   const [messages, setMessages] = useState([]);
@@ -76,32 +63,6 @@ export const ChatPage = () => {
   const [errorBanner, setErrorBanner] = useState(null);
 
   const messagesEndRef = useRef(null);
-
-  // Sync theme class on <html> while ChatPage is mounted; restore light on leave
-  useEffect(() => {
-    try {
-      if (theme === 'dark') {
-        document.documentElement.classList.add('dark');
-      } else {
-        document.documentElement.classList.remove('dark');
-      }
-    } catch {
-      // Ignore DOM issues
-    }
-    return () => {
-      try {
-        document.documentElement.classList.remove('dark');
-      } catch {
-        // Ignore cleanup errors
-      }
-    };
-  }, [theme]);
-
-  const toggleTheme = () => {
-    const next = theme === 'dark' ? 'light' : 'dark';
-    setTheme(next);
-    writeStorage(THEME_KEY, next);
-  };
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView?.({ behavior: 'smooth' });
@@ -463,16 +424,16 @@ export const ChatPage = () => {
           <div ref={messagesEndRef} />
         </div>
 
-        {/* Horizontal Scrolling Quick Prompt Chips */}
+        {/* Wrapping Quick Prompt Chips */}
         <div className="shrink-0 border-t border-[#E5EDE7]/70 dark:border-[#243830]/70 bg-[#F6FAF7]/90 dark:bg-[#0F1714]/90 px-3 py-2">
-          <div className="flex items-center gap-2 overflow-x-auto no-scrollbar max-w-full">
+          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 max-w-full">
             {QUICK_PROMPTS.map((prompt) => (
               <button
                 key={prompt}
                 type="button"
                 onClick={() => handleSendMessage(prompt)}
                 disabled={isLoading}
-                className="shrink-0 whitespace-nowrap rounded-full border border-[#A8D5B5]/60 dark:border-[#2E4D40] bg-white dark:bg-[#16221D] px-3 py-1.5 text-xs font-semibold text-[#263D32] dark:text-[#DCEFE3] hover:bg-[#DCEFE3] dark:hover:bg-[#1E352B] transition-colors disabled:opacity-50"
+                className="rounded-full border border-[#A8D5B5]/60 dark:border-[#2E4D40] bg-white dark:bg-[#16221D] px-3 py-1.5 text-left text-xs font-semibold text-[#263D32] dark:text-[#DCEFE3] hover:bg-[#DCEFE3] dark:hover:bg-[#1E352B] transition-colors disabled:opacity-50"
               >
                 {prompt}
               </button>

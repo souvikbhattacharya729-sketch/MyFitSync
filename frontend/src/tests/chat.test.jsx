@@ -269,5 +269,15 @@ describe('Chat Components & Page', () => {
         expect(within(desktopSidebar).queryByText('Delete Target')).not.toBeInTheDocument();
       });
     });
+
+    it('wraps quick-prompt chips instead of clipping horizontally', async () => {
+      vi.spyOn(api, 'listCoachConversations').mockResolvedValueOnce([]);
+      renderChatPage();
+
+      const chip = await screen.findByRole('button', { name: 'What is my BMI and daily target?' });
+      expect(chip.className).not.toContain('whitespace-nowrap');
+      expect(chip.parentElement.className).toContain('flex-wrap');
+      expect(chip.parentElement.className).not.toContain('overflow-x-auto');
+    });
   });
 });
