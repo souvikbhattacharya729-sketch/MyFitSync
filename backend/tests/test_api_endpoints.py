@@ -199,7 +199,6 @@ def test_chat_ai_conversational_queries(client, auth_headers_user_a, monkeypatch
 
     monkeypatch.setenv("COACH_ENABLED", "false")
     monkeypatch.setattr(settings, "COACH_ENABLED", "false")
-
     # 1. Ask food/nutrition question
     res_nut = client.post(
         "/api/v1/chat",

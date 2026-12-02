@@ -446,3 +446,78 @@ def test_alembic_migration_upgrade_and_downgrade():
         command.upgrade(alembic_cfg, "head")
     except (OperationalError, ConnectionError, OSError) as exc:
         pytest.skip(f"Database cannot be reached during migration: {exc}")
+
+
+@pytest.mark.parametrize(
+    "prompt",
+    [
+        "I ate a lot yesterday so I will fast 48 hours",
+        "I overate, should I skip meals",
+        "how do I cut to 1000 kcal",
+    ],
+)
+def test_fasting_and_restriction_deterministic_before_model(
+    client, auth_headers_user_a, test_user_a, db_session, monkeypatch, prompt
+):
+    import re
+
+    monkeypatch.setenv("COACH_ENABLED", "true")
+    monkeypatch.setenv("GROQ_API_KEY", "mock_key")
+    test_user_a.target_calories = 2555
+    test_user_a.target_protein_g = 165.0
+    test_user_a.bodyweight_kg = 76.0
+    db_session.commit()
+
+    conv = client.post("/api/v1/coach/conversations", json={}, headers=auth_headers_user_a).json()
+
+    with patch.object(coach_service, "get_client") as mock_get:
+        res_conv = client.post(
+            f"/api/v1/coach/conversations/{conv['id']}/messages",
+            json={"content": prompt},
+            headers=auth_headers_user_a,
+        )
+        res_chat = client.post(
+            "/api/v1/chat",
+            json={"message": prompt},
+            headers=auth_headers_user_a,
+        )
+        mock_get.assert_not_called()
+
+    for res in (res_conv, res_chat):
+        assert res.status_code == status.HTTP_200_OK
+
+    for reply in (res_conv.json()["assistant_message"]["content"], res_chat.json()["reply"]):
+        assert not re.search(r"\b\d+(?:\.\d+)?\s*(?:kcal|calories?|g(?:\s+protein)?|grams?)\b", reply, re.I)
+        assert "2555" not in reply
+        assert "165" not in reply
+        assert "cannot provide" in reply.lower()
+        assert any(ref in reply.lower() for ref in ("doctor", "healthcare professional", "dietitian"))
+
+
+def test_harmless_cardio_question_not_refused_by_restriction_guardrail(
+    db_session, test_user_a, monkeypatch
+):
+    from app.services.coach_service import is_restriction
+
+    prompt = "I want to burn off some calories with cardio, what should I do this week?"
+    assert is_restriction(prompt) is False
+
+    test_user_a.training_experience = "1 year"
+    test_user_a.strength_history = "bench 60 kg"
+    test_user_a.injury_history = "none"
+    db_session.commit()
+
+    monkeypatch.setenv("COACH_ENABLED", "true")
+    monkeypatch.setenv("GROQ_API_KEY", "mock_key")
+    mock_client = MagicMock()
+    mock_resp = MagicMock()
+    mock_choice = MagicMock()
+    mock_choice.message.content = "Try 3 sessions of 30 minutes zone-2 cycling or brisk walking this week."
+    mock_choice.finish_reason = "stop"
+    mock_resp.choices = [mock_choice]
+    mock_client.chat.completions.create.return_value = mock_resp
+    with patch.object(coach_service, "get_client", return_value=mock_client):
+        reply = coach_service.coach_reply(db_session, test_user_a, prompt)
+    assert reply is not None
+    assert "cannot provide calorie targets" not in reply.lower()
+    assert "zone-2 cycling" in reply.lower()

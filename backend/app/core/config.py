@@ -50,7 +50,7 @@ class Settings(BaseSettings):
     GROQ_API_KEY: Union[str, None] = None
     COACH_ENABLED: str = Field(default="false")
     COACH_MODEL: str = Field(default="qwen/qwen3.8-27b")
-    COACH_MAX_TOKENS: int = Field(default=600)
+    COACH_MAX_TOKENS: int = Field(default=700)
     COACH_DAILY_LIMIT: int = Field(default=20)
     COACH_GLOBAL_DAILY_LIMIT: int = Field(default=1000)
     COACH_CRISIS_MESSAGE: Union[str, None] = None
@@ -107,9 +107,12 @@ class Settings(BaseSettings):
                     "FATAL SECURITY VIOLATION: Refusing to start in production with default, "
                     "empty, or insufficiently long SECRET_KEY (minimum 32 characters required)."
                 )
-            effective_pwd = self.DB_PASSWORD or self.APP_DB_PASSWORD
-            if not self.DATABASE_URL and effective_pwd in ("postgres", "AppP@ssw0rd2026!"):
-                raise ValueError("FATAL: Cannot use default database password in production environment.")
+            effective_pwd = (self.DB_PASSWORD or self.APP_DB_PASSWORD or "").strip()
+            has_database_url = bool(self.DATABASE_URL and self.DATABASE_URL.strip())
+            if not has_database_url and (not effective_pwd or effective_pwd == "postgres"):
+                raise ValueError(
+                    "FATAL: Cannot use default database password or empty DATABASE_URL in production environment."
+                )
 
 
 settings = Settings()

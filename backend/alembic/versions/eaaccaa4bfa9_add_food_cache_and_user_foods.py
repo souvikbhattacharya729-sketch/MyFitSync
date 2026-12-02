@@ -1,7 +1,7 @@
 """add_food_cache_and_user_foods
 
 Revision ID: eaaccaa4bfa9
-Revises: 361a6d40e98c
+Revises: e5f6a7b8c9d0
 Create Date: 2026-11-27 14:20:59.101589
 
 """
@@ -14,7 +14,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = "eaaccaa4bfa9"
-down_revision: Union[str, None] = "361a6d40e98c"
+down_revision: Union[str, None] = "e5f6a7b8c9d0"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

@@ -135,15 +135,55 @@ class ApiClient {
   }
 
   // --- Chat Assistant Endpoint ---
-  async sendChatMessage(message, timezone, idempotencyKey) {
+  async sendChatMessage(message, timezone, idempotencyKey, conversationId = null) {
     const headers = {};
     if (idempotencyKey) {
       headers['X-Idempotency-Key'] = idempotencyKey;
     }
+    const body = { message, timezone };
+    if (conversationId) {
+      body.conversation_id = conversationId;
+    }
     return this.request('/chat', {
       method: 'POST',
       headers,
-      body: JSON.stringify({ message, timezone }),
+      body: JSON.stringify(body),
+    });
+  }
+
+  // --- Coach Conversations Endpoints ---
+  async listCoachConversations() {
+    return this.request('/coach/conversations', { method: 'GET' });
+  }
+
+  async createCoachConversation(title = null) {
+    return this.request('/coach/conversations', {
+      method: 'POST',
+      body: JSON.stringify(title ? { title } : {}),
+    });
+  }
+
+  async getCoachConversation(conversationId) {
+    return this.request(`/coach/conversations/${conversationId}`, { method: 'GET' });
+  }
+
+  async renameCoachConversation(conversationId, title) {
+    return this.request(`/coach/conversations/${conversationId}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ title }),
+    });
+  }
+
+  async deleteCoachConversation(conversationId) {
+    return this.request(`/coach/conversations/${conversationId}`, {
+      method: 'DELETE',
+    });
+  }
+
+  async sendCoachMessage(conversationId, content, timezone = null) {
+    return this.request(`/coach/conversations/${conversationId}/messages`, {
+      method: 'POST',
+      body: JSON.stringify({ content, timezone }),
     });
   }
 

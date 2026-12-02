@@ -4,6 +4,7 @@ from app.api.v1.endpoints import (
     analytics,
     auth,
     chat,
+    coach,
     dashboard,
     foods,
     health,
@@ -17,6 +18,7 @@ api_router = APIRouter()
 
 api_router.include_router(auth.router, prefix="/auth", tags=["auth"])
 api_router.include_router(chat.router, prefix="/chat", tags=["chat"])
+api_router.include_router(coach.router, prefix="/coach", tags=["coach"])
 api_router.include_router(dashboard.router, prefix="/dashboard", tags=["dashboard"])
 api_router.include_router(targets.router, prefix="/targets", tags=["targets"])
 api_router.include_router(workouts.router, prefix="/workouts", tags=["workouts"])
